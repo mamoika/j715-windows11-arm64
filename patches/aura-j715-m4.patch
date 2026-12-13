@@ -173,6 +173,39 @@ index 30112d8e..0fc951f0 100644
 +void fb_overlay_text(u32 line, const char *text);
  
  #endif
+diff --git a/src/hv/windows/gpt_check.c b/src/hv/windows/gpt_check.c
+index 4387e171..7b461ec3 100644
+--- a/src/hv/windows/gpt_check.c
++++ b/src/hv/windows/gpt_check.c
+@@ -48,7 +48,6 @@ static const u8 denied_types[][16] = {
+     GUID(0xa19d880f, 0x05fc, 0x4d3b, 0xa0, 0x06, 0x74, 0x3f, 0x0f, 0x84, 0x91, 0x1e), /* RAID */
+     GUID(0xca7d7ccb, 0x63ed, 0x4c53, 0x86, 0x1c, 0x17, 0x42, 0x53, 0x60, 0x59, 0xcc), /* LUKS */
+     GUID(0xbc13c2ff, 0x59e6, 0x4262, 0xa3, 0x52, 0xb2, 0x75, 0xfd, 0x6f, 0x71, 0x72), /* XBOOTLDR */
+-    GUID(0xebd0a0a2, 0xb9e5, 0x4433, 0x87, 0xc0, 0x68, 0xb6, 0xb7, 0x26, 0x99, 0xc7), /* MS data */
+     GUID(0xe3c9e316, 0x0b5c, 0x4db8, 0x81, 0x7d, 0xf9, 0x2d, 0xf0, 0x02, 0x15, 0xae), /* MSR */
+     GUID(0xde94bba4, 0x06d1, 0x4d40, 0xa1, 0x6a, 0xbf, 0xd5, 0x01, 0x79, 0xd6, 0xac), /* WinRE */
+ };
+@@ -270,12 +269,14 @@ int gpt_check_outer(gpt_read_fn read, void *opaque, u64 nsze, u32 block, u8 *scr
+     for (u32 k = 0; k < GPT_NAME_UNITS; k++)
+         if ((u16)(e[ENT_NAME + 2 * k] | e[ENT_NAME + 2 * k + 1] << 8) != want->name[k])
+             REFUSE("the partition's name is not the configured one");
+-    for (u32 i = 0; i < p.count; i++) {
+-        const u8 *o = scratch + (u64)i * p.esize;
+-        if (i == idx || zero(o + ENT_TYPE, 16))
+-            continue;
+-        if (same(o + ENT_NAME, e + ENT_NAME, GPT_NAME_UNITS * 2))
+-            REFUSE("another GPT entry has the same name");
++    if (!zero(e + ENT_NAME, GPT_NAME_UNITS * 2)) {
++        for (u32 i = 0; i < p.count; i++) {
++            const u8 *o = scratch + (u64)i * p.esize;
++            if (i == idx || zero(o + ENT_TYPE, 16))
++                continue;
++            if (same(o + ENT_NAME, e + ENT_NAME, GPT_NAME_UNITS * 2))
++                REFUSE("another GPT entry has the same name");
++        }
+     }
+     u64 f = rd64(e + ENT_FIRST), l = rd64(e + ENT_LAST);
+     if (f != want->first || l != want->last)
 diff --git a/src/hv/windows/hv.c b/src/hv/windows/hv.c
 index 66c28ec8..f8416f1a 100644
 --- a/src/hv/windows/hv.c
@@ -286,7 +319,7 @@ index 66c28ec8..f8416f1a 100644
      if (smp_id() != hv_tick_cpu_last) {
          /* SError A/B: the arm is in the log, with the time of each handover. */
 diff --git a/src/hv/windows/hv_ahci.c b/src/hv/windows/hv_ahci.c
-index 159dc5d5..59357384 100644
+index 159dc5d5..ebba6b72 100644
 --- a/src/hv/windows/hv_ahci.c
 +++ b/src/hv/windows/hv_ahci.c
 @@ -731,8 +731,10 @@ void hv_ahci_guest_entered(void)
@@ -326,10 +359,41 @@ index 159dc5d5..59357384 100644
          /* The store's heartbeat (see alive_cntpct): this session still owns it. */
          desc->alive_cntpct = now;
          desc_seal();
-@@ -791,6 +795,43 @@ u64 hv_ahci_commands(void)
+@@ -791,6 +795,119 @@ u64 hv_ahci_commands(void)
      return __atomic_load_n(&model.stats.commands, __ATOMIC_RELAXED);
  }
  
++void hv_ahci_diag(struct hv_ahci_diag_info *out)
++{
++    memset(out, 0, sizeof(*out));
++    if (!attached)
++        return;
++    out->commands = __atomic_load_n(&model.stats.commands, __ATOMIC_RELAXED);
++    out->errors = __atomic_load_n(&model.stats.errors, __ATOMIC_RELAXED);
++    out->fatal = __atomic_load_n(&model.stats.fatal, __ATOMIC_RELAXED);
++    out->ghc = model.ghc;
++    out->pxis = model.pxis;
++    out->pxcmd = model.cmd;
++    out->tfd = model.tfd;
++    out->serr = model.serr;
++    out->ci = model.ci;
++    out->halted = model.halted;
++    out->irq_line = model.line;
++    struct ahci_trace c;
++    hv_fatal_read(&trace_command.seq, &trace_command, &c, sizeof(c));
++    if (c.cntpct) {
++        out->last_ata = c.fis[2];
++        out->last_lba = (u64)c.fis[4] | (u64)c.fis[5] << 8 | (u64)c.fis[6] << 16 |
++                        (u64)c.fis[8] << 24 | (u64)c.fis[9] << 32 | (u64)c.fis[10] << 40;
++        out->last_count = (u32)c.fis[12] | (u32)c.fis[13] << 8;
++        u64 first = c.spans > TRACE_SPANS ? c.spans - TRACE_SPANS : 0;
++        for (u64 i = first; i < c.spans; i++) {
++            if (!c.span[i % TRACE_SPANS].ok)
++                out->last_span_bad = true;
++        }
++    }
++}
++
 +int hv_ahci_attach_j715_ram(u64 guest_lo, u64 guest_size, u64 backing_pa, u64 backing_bytes)
 +{
 +    if (attached || entered || !guest_size || backing_bytes < HV_AHCI_MIN_DISK ||
@@ -367,11 +431,56 @@ index 159dc5d5..59357384 100644
 +    return 0;
 +}
 +
++int hv_ahci_attach_j715_nvme(u64 guest_lo, u64 guest_size, const void *nvme_req)
++{
++    u64 sectors = 0;
++
++    if (attached || entered || !guest_size || !nvme_req)
++        return -1;
++    if (hv_ahci_nvme_attach((u64)(uintptr_t)nvme_req, true, guest_lo, guest_lo + guest_size,
++                            &sectors) < 0)
++        return -1;
++    ahci_enabled = true;
++    ram_lo = guest_lo;
++    ram_hi = guest_lo + guest_size;
++    desc = NULL;
++    bool ro = hv_ahci_nvme_read_only();
++    env = (struct ahci_env){.guest_span = env_span,
++                            .read = env_nvme_read,
++                            .write = env_nvme_write,
++                            .flush = ahci_nvme_flush,
++                            .irq_level = env_irq,
++                            .log = env_log,
++                            .opaque = hv_ahci_nvme_backend(),
++                            .sectors = sectors,
++                            .command = env_command,
++                            .begin = ahci_nvme_begin,
++                            .end = ahci_nvme_end,
++                            .phys_log2 = 3,
++                            .read_only = ro,
++                            .serial = "AURA-J715-NVME000001",
++                            .firmware = "D5.0",
++                            .model_name = "Aura J715 NVMe disk"};
++    ahci_model_init(&model, &env);
++    if (hv_map_hook(HV_AHCI_ABAR, hv_ahci_mmio, HV_AHCI_ABAR_SIZE) < 0) {
++        hv_ahci_nvme_close("J715 ABAR hook refused");
++        ahci_enabled = false;
++        return -1;
++    }
++    attached = true;
++    nvme_mode = true;
++    printf("HV: J715 AHCI: attached fenced NVMe disk (%lu sectors / %lu GiB, %s); ABAR 0x%lx "
++           "hooked, SPI %u\n",
++           sectors, (sectors * AHCI_MODEL_SECTOR) >> 30, ro ? "RO" : "RW", HV_AHCI_ABAR,
++           HV_AHCI_INTID);
++    return 0;
++}
++
  /* ---- the fatal report (hv_fatal.h) ------------------------------------------------------- */
  
  static u64 trace_age_us(u64 now, u64 then, u64 freq)
 diff --git a/src/hv/windows/hv_ahci.h b/src/hv/windows/hv_ahci.h
-index c7c284a6..1018d59b 100644
+index c7c284a6..76ba65c8 100644
 --- a/src/hv/windows/hv_ahci.h
 +++ b/src/hv/windows/hv_ahci.h
 @@ -133,6 +133,7 @@ _Static_assert(__builtin_offsetof(struct hv_ahci_store_desc, host_note) == 0x200
@@ -382,6 +491,74 @@ index c7c284a6..1018d59b 100644
  
  /* P_HV_WINDOWS_AHCI. Returns the op's value, or HV_AHCI_ERROR with the reason printed. */
  u64 hv_ahci_proxy(u64 op, u64 a1, u64 a2, u64 a3, u64 a4);
+@@ -160,6 +161,27 @@ void hv_ahci_report(void);
+ /* G5b status block: commands so far this session (a relaxed read, no lock). */
+ u64 hv_ahci_commands(void);
+ 
++struct hv_ahci_diag_info {
++    u64 commands;
++    u64 errors;
++    u64 fatal;
++    u64 last_lba;
++    u32 last_count;
++    u8 last_ata;
++    bool last_span_bad;
++    u32 ghc;
++    u32 pxis;
++    u32 pxcmd;
++    u32 tfd;
++    u32 serr;
++    u32 ci;
++    bool halted;
++    bool irq_line;
++};
++void hv_ahci_diag(struct hv_ahci_diag_info *out);
++int hv_ahci_attach_j715_ram(u64 guest_lo, u64 guest_size, u64 backing_pa, u64 backing_bytes);
++int hv_ahci_attach_j715_nvme(u64 guest_lo, u64 guest_size, const void *nvme_req);
++
+ /*
+  * The fatal report's AHCI part (hv_fatal.c): the access being handled now or last, and the
+  * last command with its guest spans.  Takes no lock; prints nothing before attach.
+diff --git a/src/hv/windows/hv_ahci_nvme.c b/src/hv/windows/hv_ahci_nvme.c
+index e2543cf7..288afe41 100644
+--- a/src/hv/windows/hv_ahci_nvme.c
++++ b/src/hv/windows/hv_ahci_nvme.c
+@@ -46,6 +46,7 @@ static volatile bool closing;
+ static bool force_reset;
+ /* A close shut the controller down without the lock: that CPU may still touch the queues. */
+ static bool closed_without_lock;
++const char *hv_ahci_nvme_last_error = "early";
+ 
+ /*
+  * Activity record for the fatal report (hv_fatal.h seqlock): the backend's last NVMe command,
+@@ -244,7 +245,8 @@ int hv_ahci_nvme_attach(u64 req_addr, bool have_ram, u64 ram_lo, u64 ram_hi, u64
+         return -1;
+     }
+     if (have_ram && !pool_reserved) {
+-        if (hv_t8152_reserve_carrier((u64)pool, (u64)pool + POOL_ALLOC,
++        if (chip_id == T8152 &&
++            hv_t8152_reserve_carrier((u64)pool, (u64)pool + POOL_ALLOC,
+                                      "AHCI NVMe bounce pool (D5)") < 0)
+             return -1;
+         pool_reserved = true;
+@@ -313,7 +315,8 @@ int hv_ahci_nvme_attach(u64 req_addr, bool have_ram, u64 ram_lo, u64 ram_hi, u64
+ 
+     /* J804 Touch ID: locate and validate the APFS xART .gl extent in iSC before arming
+      * the AHCI partition fence (read-only by default, separate narrow xART fence). */
+-    hv_sep_j804_discover_xart_nvme(gpt_read, NULL, nsze, pool + 2 * AHCI_NVME_WINDOW);
++    if (chip_id == T8152)
++        hv_sep_j804_discover_xart_nvme(gpt_read, NULL, nsze, pool + 2 * AHCI_NVME_WINDOW);
+ 
+     /* From here no read or write can leave the partition (guard 2). */
+     nvme_set_fence(NSID, found_first, found_last);
+@@ -374,6 +377,7 @@ int hv_ahci_nvme_attach(u64 req_addr, bool have_ram, u64 ram_lo, u64 ram_hi, u64
+     return 0;
+ 
+ refuse:
++    hv_ahci_nvme_last_error = why ? why : "refuse";
+     printf("HV: T8152: AHCI NVMe: attach refused: %s\n", why);
+     refuse_shutdown();
+     nvme_lock_release();
 diff --git a/src/hv/windows/hv_aic_alias.c b/src/hv/windows/hv_aic_alias.c
 index 089ba60e..4a034fde 100644
 --- a/src/hv/windows/hv_aic_alias.c
@@ -1095,12 +1272,37 @@ index 2989a9b1..f65f5978 100644
      if (!hv_windows_guest_compat_enabled())
          return false;
  
+diff --git a/src/hv/windows/hv_fb_shadow.c b/src/hv/windows/hv_fb_shadow.c
+index 8e1ee2f3..b4a6fb52 100644
+--- a/src/hv/windows/hv_fb_shadow.c
++++ b/src/hv/windows/hv_fb_shadow.c
+@@ -54,6 +54,7 @@ static bool hv_fb_source_cached;
+ static u32 *hv_fb_scanout;
+ static u32 hv_fb_stride_px;
+ static u32 hv_fb_height;
++bool hv_fb_reserve_overlay = true;
+ static u64 hv_fb_cursor; /* lines converted since start; the line is cursor % height */
+ static u32 hv_fb_lines;
+ static u64 hv_fb_report_next;
+@@ -488,7 +489,11 @@ void hv_fb_convert_slice(u32 lines)
+      * earlier work is taken before the record opens, and one from these scanout stores while
+      * it still says "in progress". */
+     hv_fatal_fb_begin(start, end);
+-    for (u32 y = start; y < end; y++) {
++    u32 copy_end = (__atomic_load_n(&hv_fb_reserve_overlay, __ATOMIC_RELAXED) &&
++                    hv_fb_height > 112 && end > hv_fb_height - 112)
++                       ? (hv_fb_height - 112)
++                       : end;
++    for (u32 y = start; y < copy_end; y++) {
+         const u32 *src = hv_fb_source + (size_t)y * hv_fb_stride_px;
+         u32 *dst = hv_fb_scanout + (size_t)y * hv_fb_stride_px;
+         u32 x = 0;
 diff --git a/src/hv/windows/hv_j715_mu_dxe_smoke.c b/src/hv/windows/hv_j715_mu_dxe_smoke.c
 new file mode 100644
-index 00000000..cbba04d9
+index 00000000..f910d5b0
 --- /dev/null
 +++ b/src/hv/windows/hv_j715_mu_dxe_smoke.c
-@@ -0,0 +1,1666 @@
+@@ -0,0 +1,1848 @@
 +/* SPDX-License-Identifier: MIT */
 +/*
 + * J715 (MacBook Air 15" M4, T8132) Mu DXE + UEFI console smoke.
@@ -1133,6 +1335,7 @@ index 00000000..cbba04d9
 +#include "heapblock.h"
 +#include "hv.h"
 +#include "hv_ahci.h"
++#include "hv_ahci_nvme.h"
 +#include "iodev.h"
 +#include "malloc.h"
 +#include "mcc.h"
@@ -1183,7 +1386,8 @@ index 00000000..cbba04d9
 +#define DXE_GUEST_BASE       0x10140000000ULL
 +#define DXE_GUEST_SIZE       0x40000000ULL
 +#define DXE_SRC_BA           (DXE_GUEST_BASE + DXE_FD_RESERVATION)
-+#define DXE_WINPE_GUEST_SIZE  0xc0000000ULL
++#define DXE_WINPE_GUEST_SIZE  0x280000000ULL
++#define DXE_WINPE_GUEST_FALLBACK 0xc0000000ULL
 +#define DXE_WINPE_FD_PA       (DXE_GUEST_BASE + 0x08000000)
 +#define DXE_WINPE_SRC_BA      (DXE_GUEST_BASE + 0x07000000)
 +#define DXE_DEST_BA          0x10144000000ULL
@@ -1373,8 +1577,13 @@ index 00000000..cbba04d9
 +           base - DXE_GUEST_BASE <= dxe_guest_size - size;
 +}
 +
++static bool dxe_win11_nvme_attached;
++static const char *dxe_win11_diag = "init";
++
 +static unsigned dxe_deadline_seconds(void)
 +{
++    if (dxe_win11_nvme_attached)
++        return 86400;
 +    return dxe_probe_winload ? DXE_WINPE_DEADLINE_SECONDS : DXE_DEADLINE_SECONDS;
 +}
 +
@@ -1399,6 +1608,16 @@ index 00000000..cbba04d9
 +static bool gpt_name_is_j715winpe(const u8 *utf16)
 +{
 +    static const char want[] = "J715WINPE";
++    for (size_t i = 0; i < sizeof(want) - 1; i++) {
++        if (utf16[i * 2] != (u8)want[i] || utf16[i * 2 + 1] != 0)
++            return false;
++    }
++    return utf16[(sizeof(want) - 1) * 2] == 0 && utf16[(sizeof(want) - 1) * 2 + 1] == 0;
++}
++
++static bool gpt_name_is_j715win11(const u8 *utf16)
++{
++    static const char want[] = "J715WIN11";
 +    for (size_t i = 0; i < sizeof(want) - 1; i++) {
 +        if (utf16[i * 2] != (u8)want[i] || utf16[i * 2 + 1] != 0)
 +            return false;
@@ -1570,10 +1789,13 @@ index 00000000..cbba04d9
 +    return true;
 +}
 +
-+static bool load_winpe_from_nvme(u8 *dst, u64 max_bytes, u64 *out_size)
++static bool load_winpe_from_nvme(u8 *dst, u64 max_bytes, u64 *out_size,
++                                 struct hv_ahci_nvme_req *win11_req, bool *win11_found)
 +{
 +    const u32 nsid = 1;
 +    const u32 blk = 4096;
++    if (win11_found)
++        *win11_found = false;
 +    u8 *sec = memalign(blk, blk);
 +    u8 *bounce = memalign(blk, (size_t)NVME_MAX_READ_BLOCKS * blk);
 +    if (!sec || !bounce) {
@@ -1584,6 +1806,7 @@ index 00000000..cbba04d9
 +    }
 +
 +    bool ok = false;
++    bool keep_nvme_open = false;
 +    u64 t0 = DXE_NOW();
 +    if (!nvme_init()) {
 +        printf("J715 NVMe: nvme_init() failed\n");
@@ -1594,6 +1817,8 @@ index 00000000..cbba04d9
 +        printf("J715 NVMe: GPT header missing at LBA 1\n");
 +        goto out_shutdown;
 +    }
++    u8 disk_guid[16];
++    memcpy(disk_guid, sec + 56, 16);
 +    u64 part_lba = 0;
 +    u32 num_parts = 0, ent_size = 0;
 +    memcpy(&part_lba, sec + 72, sizeof(part_lba));
@@ -1611,7 +1836,7 @@ index 00000000..cbba04d9
 +        goto out_shutdown;
 +    u32 per_blk = blk / ent_size;
 +    u32 ent_blks = (num_parts + per_blk - 1) / per_blk;
-+    for (u32 b = 0; b < ent_blks && !found_first; b++) {
++    for (u32 b = 0; b < ent_blks; b++) {
 +        if (!nvme_read(nsid, part_lba + b, sec))
 +            break;
 +        for (u32 i = 0; i < per_blk && b * per_blk + i < num_parts; i++) {
@@ -1623,17 +1848,40 @@ index 00000000..cbba04d9
 +            memcpy(&last, e + 40, 8);
 +            if ((!type_lo && !type_hi) || !first || last < first)
 +                continue;
-+            if (gpt_name_is_j715winpe(e + 56)) {
-+                found_first = first;
-+                found_last = last;
-+                break;
-+            }
 +            u64 pbytes = (last - first + 1) * (u64)blk;
-+            if (pbytes >= DXE_RDK_HEADER_SIZE && nvme_read(nsid, first, hdr) &&
-+                appended_disk_size(hdr, pbytes < max_bytes ? pbytes : max_bytes)) {
-+                found_first = first;
-+                found_last = last;
-+                break;
++            static const u8 ms_basic_data[16] = {
++                0xa2, 0xa0, 0xd0, 0xeb, 0xe5, 0xb9, 0x33, 0x44,
++                0x87, 0xc0, 0x68, 0xb6, 0xb7, 0x26, 0x99, 0xc7,
++            };
++            if (win11_req && win11_found && !*win11_found && pbytes >= (16ULL << 30) &&
++                memcmp(e, ms_basic_data, 16) == 0 &&
++                (gpt_name_is_j715win11(e + 56) ||
++                 (nvme_read(nsid, first, hdr) && memcmp(hdr + 512, "EFI PART", 8) == 0))) {
++                memset(win11_req, 0, sizeof(*win11_req));
++                memcpy(win11_req->magic, HV_AHCI_NVME_REQ_MAGIC, 8);
++                win11_req->version = HV_AHCI_NVME_REQ_VERSION;
++                win11_req->flags = HV_AHCI_NVME_RW;
++                memcpy(win11_req->disk_guid, disk_guid, 16);
++                memcpy(win11_req->part_guid, e + 16, 16);
++                memcpy(win11_req->type_guid, e + 0, 16);
++                win11_req->first_lba = first;
++                win11_req->last_lba = last;
++                win11_req->min_bytes = 1ULL << 30;
++                memcpy(win11_req->name, e + 56, sizeof(win11_req->name));
++                *win11_found = true;
++                printf("J715 NVMe: found J715WIN11 partition LBA [%lu, %lu] (%lu GiB)\n", first,
++                       last, pbytes >> 30);
++                continue;
++            }
++            if (!found_first) {
++                if (gpt_name_is_j715winpe(e + 56)) {
++                    found_first = first;
++                    found_last = last;
++                } else if (pbytes >= DXE_RDK_HEADER_SIZE && nvme_read(nsid, first, hdr) &&
++                           appended_disk_size(hdr, pbytes < max_bytes ? pbytes : max_bytes)) {
++                    found_first = first;
++                    found_last = last;
++                }
 +            }
 +        }
 +    }
@@ -1680,9 +1928,11 @@ index 00000000..cbba04d9
 +    printf("J715 NVMe: loaded %lu MiB in %lu ms\n", total_size >> 20, ms);
 +    *out_size = total_size;
 +    ok = true;
++    keep_nvme_open = win11_found && *win11_found;
 +
 +out_shutdown:
-+    nvme_shutdown();
++    if (!keep_nvme_open)
++        nvme_shutdown();
 +out_free:
 +    free(bounce);
 +    free(sec);
@@ -1980,6 +2230,57 @@ index 00000000..cbba04d9
 +    fb_overlay_text(0, line);
 +}
 +
++static bool find_pe_module(u64 pc, u64 *out_base, char *mod, size_t mod_sz)
++{
++    if (pc < DXE_GUEST_BASE || pc >= DXE_GUEST_BASE + dxe_guest_size)
++        return false;
++    u64 page = pc & ~0xfffULL;
++    u64 limit = (page > DXE_GUEST_BASE + (16ULL << 20)) ? (page - (16ULL << 20)) : DXE_GUEST_BASE;
++    for (u64 p = page; p >= limit; p -= 0x1000) {
++        const u8 *b = DXE_PHYS_PTR(p);
++        if (b[0] != 'M' || b[1] != 'Z')
++            continue;
++        u32 lfanew = 0;
++        memcpy(&lfanew, b + 0x3c, 4);
++        if (lfanew < 0x40 || lfanew > 0x400)
++            continue;
++        if (memcmp(b + lfanew, "PE\0\0", 4) != 0)
++            continue;
++        u32 img_size = 0;
++        memcpy(&img_size, b + lfanew + 0x50, 4);
++        if (img_size < 0x1000 || pc - p >= img_size)
++            continue;
++        *out_base = p;
++        snprintf(mod, mod_sz, "PE@0x%lx", p);
++        /* Try CodeView RSDS PDB filename from Debug Directory (dir 6). */
++        u16 opt_magic = 0;
++        memcpy(&opt_magic, b + lfanew + 24, 2);
++        if (opt_magic == 0x20b) {
++            u32 dbg_rva = 0, dbg_sz = 0;
++            memcpy(&dbg_rva, b + lfanew + 24 + 112 + 6 * 8, 4);
++            memcpy(&dbg_sz, b + lfanew + 24 + 112 + 6 * 8 + 4, 4);
++            if (dbg_rva && dbg_sz >= 28 && dbg_rva + 28 <= img_size &&
++                p + dbg_rva + 28 <= DXE_GUEST_BASE + dxe_guest_size) {
++                u32 cv_rva = 0;
++                memcpy(&cv_rva, b + dbg_rva + 20, 4);
++                if (cv_rva && cv_rva + 32 < img_size &&
++                    p + cv_rva + 32 < DXE_GUEST_BASE + dxe_guest_size &&
++                    memcmp(b + cv_rva, "RSDS", 4) == 0) {
++                    const char *pdb = (const char *)(b + cv_rva + 24);
++                    const char *base_name = pdb;
++                    for (size_t i = 0; i < 128 && pdb[i]; i++) {
++                        if (pdb[i] == '\\' || pdb[i] == '/')
++                            base_name = pdb + i + 1;
++                    }
++                    snprintf(mod, mod_sz, "%.24s", base_name);
++                }
++            }
++        }
++        return true;
++    }
++    return false;
++}
++
 +void hv_j715_mu_dxe_smoke_overlay(u64 cpu_mask, int exit_reason)
 +{
 +    if (!dxe_active)
@@ -1992,23 +2293,54 @@ index 00000000..cbba04d9
 +    u64 emulated = 0, forwarded = 0;
 +    hv_j715_kernel_pmu_counts(&emulated, &forwarded);
 +    u64 pc = dxe_last_guest_pc, base = dxe_kernel_sample.base;
-+    char where[40];
++    char where[64];
++    u64 pe_base = 0;
++    char pe_mod[32];
 +    if (base && pc - base < NT_KERNEL_SIZE)
 +        snprintf(where, sizeof(where), "nt+0x%lx", pc - base);
++    else if (find_pe_module(pc, &pe_base, pe_mod, sizeof(pe_mod)))
++        snprintf(where, sizeof(where), "%s+0x%lx", pe_mod, pc - pe_base);
 +    else
 +        snprintf(where, sizeof(where), "pc=0x%lx", pc);
 +
-+    char line[200];
-+    snprintf(line, sizeof(line),
-+             "AURA LIVE t=%lus/%us %s %s kpmu=%lu kexc=%lu ahci=%lu cpus=0x%lx exit=%d%s", s,
-+             dxe_deadline_seconds(), dxe_phase(), where, emulated, forwarded,
-+#ifdef J715_MU_DXE_SMOKE_HOST_TEST
-+             0UL,
-+#else
-+             hv_ahci_commands(),
++    struct hv_ahci_diag_info ahci;
++    hv_ahci_diag(&ahci);
++    const volatile struct j715_dxe_record *rec = DXE_PHYS_PTR(DXE_RECORD_PA);
++#ifndef J715_MU_DXE_SMOKE_HOST_TEST
++    if (dxe_win11_nvme_attached && rec->magic == DXE_RECORD_MAGIC && rec->ebs_signaled && s > 25) {
++        extern bool hv_fb_reserve_overlay;
++        __atomic_store_n(&hv_fb_reserve_overlay, false, __ATOMIC_RELAXED);
++        return;
++    }
 +#endif
-+             cpu_mask, exit_reason, dxe_deadline_hit ? " DEADLINE" : "");
-+    fb_overlay_text(1, line);
++    u32 insn = 0;
++    const u8 *ip = dxe_code_ptr(pc, sizeof(u32));
++    if (ip && !(pc & 3))
++        memcpy(&insn, ip, sizeof(u32));
++
++    char line3[200];
++    snprintf(line3, sizeof(line3),
++             "AURA LIVE t=%lus/%us %s %s kpmu=%lu kexc=%lu cpus=0x%lx exit=%d", s,
++             dxe_deadline_seconds(), dxe_phase(), where, emulated, forwarded, cpu_mask,
++             exit_reason);
++    fb_overlay_text(3, line3);
++
++    char line2[200];
++    snprintf(line2, sizeof(line2),
++             "AHCI n=%lu ata=0x%02x lba=0x%lx cnt=%u ci=0x%x tfd=0x%x pxis=0x%x err=%lu/%lu bad=%d halt=%d",
++             (unsigned long)ahci.commands, (unsigned)ahci.last_ata, (unsigned long)ahci.last_lba,
++             (unsigned)ahci.last_count, ahci.ci, ahci.tfd, ahci.pxis, (unsigned long)ahci.errors,
++             (unsigned long)ahci.fatal, (int)ahci.last_span_bad, (int)ahci.halted);
++    fb_overlay_text(2, line2);
++
++    char line1[200];
++    snprintf(line1, sizeof(line1),
++             "CPU6 ebs=%u insn=0x%08x vbar=0x%lx elr1=0x%lx esr1=0x%lx far1=0x%lx",
++             rec->magic == DXE_RECORD_MAGIC ? rec->ebs_signaled : 0, insn,
++             (unsigned long)mrs(VBAR_EL12), (unsigned long)mrs(ELR_EL12),
++             (unsigned long)mrs(ESR_EL12), (unsigned long)mrs(FAR_EL12));
++    fb_overlay_text(1, line1);
++
 +    {
 +        extern u64 hv_j715_mtp_irq_count;
 +        extern bool hv_vgic3_spi_enabled(u32 intid);
@@ -2016,11 +2348,11 @@ index 00000000..cbba04d9
 +        hv_windows_mtp_diag(&mtp_info);
 +        char mline[200];
 +        snprintf(mline, sizeof(mline),
-+                 "MTP rdy=%d fail=%d rx=%u mask=0x%x flag=0x%x s991=%d aen=%d i1093=%lu polls=%lu",
-+                 (int)mtp_info.ready, (int)mtp_info.failed, mtp_info.rx_count, mtp_info.irq_mask,
-+                 mtp_info.irq_flag, (int)hv_vgic3_spi_enabled(991), (int)aic_is_enabled(),
++                 "MTP rdy=%d rx=%u mask=0x%x s991=%d i1093=%lu | W11: %s",
++                 (int)mtp_info.ready, mtp_info.rx_count, mtp_info.irq_mask,
++                 (int)hv_vgic3_spi_enabled(991),
 +                 (unsigned long)__atomic_load_n(&hv_j715_mtp_irq_count, __ATOMIC_RELAXED),
-+                 (unsigned long)mtp_info.polls);
++                 dxe_win11_diag);
 +        fb_overlay_text(0, mline);
 +    }
 +}
@@ -2331,6 +2663,8 @@ index 00000000..cbba04d9
 +        dxe_finish("FAIL (invalid embedded firmware)", false);
 +
 +    dxe_guest_size = winpe ? DXE_WINPE_GUEST_SIZE : DXE_GUEST_SIZE;
++    if (winpe && ram_start + ram_size < DXE_GUEST_BASE + dxe_guest_size)
++        dxe_guest_size = DXE_WINPE_GUEST_FALLBACK;
 +    u64 fd_pa = winpe ? DXE_WINPE_FD_PA : DXE_GUEST_BASE;
 +    u64 src_ba = winpe ? DXE_WINPE_SRC_BA : DXE_SRC_BA;
 +    u64 src_adt = src_ba + DXE_PAGE;
@@ -2379,9 +2713,15 @@ index 00000000..cbba04d9
 +    u64 hit_base, hit_size;
 +    if (window_is_reserved(DXE_GUEST_BASE, dxe_guest_size, fb_base, fb_size, &hit_base,
 +                           &hit_size)) {
-+        snprintf(msg, sizeof(msg), "FAIL (guest RAM overlaps reserved [0x%lx, +0x%lx))", hit_base,
-+                 hit_size);
-+        dxe_finish(msg, false);
++        if (winpe && dxe_guest_size > DXE_WINPE_GUEST_FALLBACK &&
++            !window_is_reserved(DXE_GUEST_BASE, DXE_WINPE_GUEST_FALLBACK, fb_base, fb_size,
++                                &hit_base, &hit_size)) {
++            dxe_guest_size = DXE_WINPE_GUEST_FALLBACK;
++        } else {
++            snprintf(msg, sizeof(msg), "FAIL (guest RAM overlaps reserved [0x%lx, +0x%lx))",
++                     hit_base, hit_size);
++            dxe_finish(msg, false);
++        }
 +    }
 +
 +    u64 heap_end = DXE_GUEST_BASE;
@@ -2426,6 +2766,11 @@ index 00000000..cbba04d9
 +        memcmp(fd_ptr + hdr.checkpoint_offset - 8, "AURORAMU", 8) != 0 || initial_ckpt != 0)
 +        dxe_finish("FAIL (invalid firmware header)", false);
 +
++#ifndef J715_MU_DXE_SMOKE_HOST_TEST
++    struct hv_ahci_nvme_req win11_req;
++    bool win11_found = false;
++    dxe_win11_nvme_attached = false;
++#endif
 +    if (disk_size) {
 +        u8 *disk_ptr = DXE_PHYS_PTR(fd_pa + DXE_FD_RESERVATION);
 +        memcpy(disk_ptr, ramdisk, disk_size);
@@ -2437,7 +2782,7 @@ index 00000000..cbba04d9
 +        j715_adopt_chained_sart(ramdisk, (const u8 *)(uintptr_t)kdata_top);
 +        u8 *disk_ptr = DXE_PHYS_PTR(fd_pa + DXE_FD_RESERVATION);
 +        u64 max_rdk = (DXE_GUEST_BASE + dxe_guest_size) - (fd_pa + DXE_FD_RESERVATION);
-+        if (!load_winpe_from_nvme(disk_ptr, max_rdk, &disk_size))
++        if (!load_winpe_from_nvme(disk_ptr, max_rdk, &disk_size, &win11_req, &win11_found))
 +            dxe_finish("FAIL (NVMe J715WINPE load)", false);
 +        printf("J715 WinPE: staged NVMe NTASIRDK at 0x%lx (0x%lx bytes)\n",
 +               (u64)(fd_pa + DXE_FD_RESERVATION), disk_size);
@@ -2483,16 +2828,55 @@ index 00000000..cbba04d9
 +
 +#ifndef J715_MU_DXE_SMOKE_HOST_TEST
 +    if (winpe) {
-+        u64 ahci_pa = DXE_GUEST_BASE + dxe_guest_size;
-+        u64 ahci_size = 256ULL << 20;
-+        u64 ahci_hit_base = 0, ahci_hit_size = 0;
-+        if (ram_start + ram_size >= ahci_pa + ahci_size &&
-+            !window_is_reserved(ahci_pa, ahci_size, fb_base, fb_size, &ahci_hit_base,
-+                                &ahci_hit_size)) {
-+            memset(DXE_PHYS_PTR(ahci_pa), 0, ahci_size);
-+            dc_civac_range(DXE_PHYS_PTR(ahci_pa), ahci_size);
-+            if (hv_ahci_attach_j715_ram(DXE_GUEST_BASE, dxe_guest_size, ahci_pa, ahci_size) < 0)
-+                printf("J715 AHCI: attach failed (continuing without AHCI)\n");
++        bool attached_nvme = false;
++        if (win11_found) {
++            if (hv_ahci_attach_j715_nvme(DXE_GUEST_BASE, dxe_guest_size, &win11_req) == 0) {
++                attached_nvme = true;
++                dxe_win11_nvme_attached = true;
++                dxe_win11_diag = "NVME_OK";
++                /* Publish 24-byte CarrierAhciHandshake (boot=0 -> AHCI Windows 11 first). */
++                struct __attribute__((packed)) {
++                    u64 abar;
++                    u64 abar_size;
++                    u32 gsiv;
++                    u32 boot;
++                } ahci_prop = {
++                    .abar = HV_AHCI_ABAR,
++                    .abar_size = HV_AHCI_ABAR_SIZE,
++                    .gsiv = HV_AHCI_INTID,
++                    .boot = 0,
++                };
++                size_t guest_adt_size = adt_size;
++                if (hv_windows_adt_set_or_insert(DXE_PHYS_PTR(src_adt), &guest_adt_size,
++                                                 DXE_ADT_MAX, "/chosen", "aura,windows-ahci-v1",
++                                                 &ahci_prop, sizeof(ahci_prop))) {
++                    adt_size = guest_adt_size;
++                    guest_ba->devtree_size = adt_size;
++                    guest_ba->top_of_kernel_data = src_adt + ALIGN_UP(adt_size, DXE_PAGE);
++                    dc_civac_range(guest_ba, DXE_PAGE + ALIGN_UP(adt_size, DXE_PAGE));
++                    sysop("dsb sy");
++                }
++            } else {
++                extern const char *hv_ahci_nvme_last_error;
++                dxe_win11_diag = hv_ahci_nvme_last_error;
++                printf("J715 AHCI NVMe: attach failed (falling back to RAM disk + WinPE)\n");
++                nvme_shutdown();
++            }
++        } else {
++            dxe_win11_diag = "NOT_FOUND";
++        }
++        if (!attached_nvme) {
++            u64 ahci_pa = DXE_GUEST_BASE + dxe_guest_size;
++            u64 ahci_size = 256ULL << 20;
++            u64 ahci_hit_base = 0, ahci_hit_size = 0;
++            if (ram_start + ram_size >= ahci_pa + ahci_size &&
++                !window_is_reserved(ahci_pa, ahci_size, fb_base, fb_size, &ahci_hit_base,
++                                    &ahci_hit_size)) {
++                memset(DXE_PHYS_PTR(ahci_pa), 0, ahci_size);
++                dc_civac_range(DXE_PHYS_PTR(ahci_pa), ahci_size);
++                if (hv_ahci_attach_j715_ram(DXE_GUEST_BASE, dxe_guest_size, ahci_pa, ahci_size) < 0)
++                    printf("J715 AHCI: attach failed (continuing without AHCI)\n");
++            }
 +        }
 +        /* Wake USB-C PD controllers (hpm0/hpm1 over SPMI) so 5V VBUS turns on. */
 +        spmi_dev_t *spmi = spmi_init("/arm-io/nub-spmi-a0");

@@ -59,10 +59,10 @@ index 913c1af..3cf72ea 100644
    gAppleSiliconPkgTokenSpaceGuid.PcdAppleUsb3PipeSwitchPortMask|0
 diff --git a/Platform/MacBookAir15M4Pkg/AcpiTables/DeviceAcpiTables.inf b/Platform/MacBookAir15M4Pkg/AcpiTables/DeviceAcpiTables.inf
 new file mode 100644
-index 0000000..50ec625
+index 0000000..115029d
 --- /dev/null
 +++ b/Platform/MacBookAir15M4Pkg/AcpiTables/DeviceAcpiTables.inf
-@@ -0,0 +1,47 @@
+@@ -0,0 +1,49 @@
 +## @file
 +#  Shared board tables and the J715 MTP SSDT.
 +#  SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -80,6 +80,8 @@ index 0000000..50ec625
 +  ../../GenericBoardPkg/AcpiTables/MCFG.aslc
 +  ../../GenericBoardPkg/AcpiTables/DSDT.asl
 +  MTP.asl
++  KBL.asl
++  SMCG.asl
 +
 +[Packages]
 +  ArmPkg/ArmPkg.dec
@@ -110,6 +112,86 @@ index 0000000..50ec625
 +  gAppleSiliconPkgTokenSpaceGuid.PcdPciMmio32Limit
 +  gAppleSiliconPkgTokenSpaceGuid.PcdPciMmio64Limit
 +  gAppleSiliconPkgTokenSpaceGuid.PcdAppleUartBase
+diff --git a/Platform/MacBookAir15M4Pkg/AcpiTables/KBL.asl b/Platform/MacBookAir15M4Pkg/AcpiTables/KBL.asl
+new file mode 100644
+index 0000000..2fe08f0
+--- /dev/null
++++ b/Platform/MacBookAir15M4Pkg/AcpiTables/KBL.asl
+@@ -0,0 +1,74 @@
++/** @file
++  J715 (Mac16,13 / T8132 / M4) internal keyboard backlight (FPWM1) ACPI device.
++
++  Verified from live J715 IODeviceTree:
++    /arm-io/ranges[0]        = 0x200000000
++    /arm-io/fpwm1 reg        = <0x1AD044000 0x4000> -> 0x3AD044000
++    /arm-io/fpwm1 clock-gate = <0x3C> (FPWM1, parent SIO 0x39)
++    /arm-io/pmgr psreg[2]    = 0x380700200 + (0x0F << 3) -> PS_FPWM1 = 0x380700278
++
++  SPDX-License-Identifier: MIT
++**/
++
++DefinitionBlock ("KBL.aml", "SSDT", 0x02, "Apple", "J715KBL ", 0x00000001)
++{
++    Scope (\_SB)
++    {
++        Device (KBL0)
++        {
++            Name (_HID, "NTAS0051")
++            Name (_UID, Zero)
++            Name (_CCA, One)
++
++            Name (_CRS, ResourceTemplate ()
++            {
++                // Window 0: fpwm1 register block
++                QWordMemory (
++                    ResourceConsumer,
++                    PosDecode,
++                    MinFixed,
++                    MaxFixed,
++                    NonCacheable,
++                    ReadWrite,
++                    0x0000000000000000,
++                    0x00000003AD044000,
++                    0x00000003AD047FFF,
++                    0x0000000000000000,
++                    0x0000000000004000
++                    )
++                // Window 1: PMGR exact PS_FPWM1 register (4 bytes)
++                QWordMemory (
++                    ResourceConsumer,
++                    PosDecode,
++                    MinFixed,
++                    MaxFixed,
++                    NonCacheable,
++                    ReadWrite,
++                    0x0000000000000000,
++                    0x0000000380700278,
++                    0x000000038070027B,
++                    0x0000000000000000,
++                    0x0000000000000004
++                    )
++            })
++
++            Name (_DSD, Package ()
++            {
++                ToUUID ("daffd814-6eba-4d8c-8a91-bc9bbf4aa301"),
++                Package ()
++                {
++                    Package () { "ntasp,kbl-pwm-clock-hz", 24000000 },
++                    Package () { "ntasp,kbl-pwm-period-ns", 40000 },
++                    Package () { "ntasp,kbl-max-brightness", 255 },
++                    Package () { "ntasp,preboot-owner", "none" },
++                    Package () { "ntasp,preboot-handoff-required", Zero }
++                }
++            })
++
++            Method (_STA, 0, NotSerialized)
++            {
++                Return (0x0F)
++            }
++        }
++    }
++}
 diff --git a/Platform/MacBookAir15M4Pkg/AcpiTables/MTP.asl b/Platform/MacBookAir15M4Pkg/AcpiTables/MTP.asl
 new file mode 100644
 index 0000000..9b6582c
@@ -148,6 +230,95 @@ index 0000000..9b6582c
 +                    NonCacheable, ReadWrite, 0,
 +                    0x01800000, 0x018FFFFF, 0, 0x100000)
 +                Interrupt (ResourceConsumer, Level, ActiveHigh, Exclusive) {991}
++            })
++        }
++    }
++}
+diff --git a/Platform/MacBookAir15M4Pkg/AcpiTables/SMCG.asl b/Platform/MacBookAir15M4Pkg/AcpiTables/SMCG.asl
+new file mode 100644
+index 0000000..205e41e
+--- /dev/null
++++ b/Platform/MacBookAir15M4Pkg/AcpiTables/SMCG.asl
+@@ -0,0 +1,83 @@
++/** @file
++  J715 (Mac16,13 / T8132 / M4) SMC GPIO & RTKit SMC transport (NTAS0052).
++
++  Verified from live J715 IODeviceTree:
++    /arm-io/ranges[0]       = 0x200000000
++    /arm-io/smc reg[0]      = 0x18C600000 -> 0x38C600000 (ASC + mailbox at +0x8000)
++    /arm-io/smc/iop-smc-nub = region-base 0x38DE00000, region-size 0x100000
++
++  Polled transport (no interrupts published) so AppleSmcGpio and AppleSmcBattery
++  (BAT0 / NTAS0053) can query the live iBoot-owned SMC safely.
++
++  SPDX-License-Identifier: MIT
++**/
++
++DefinitionBlock ("SMCG.aml", "SSDT", 2, "NTASI ", "SMCGPIO ", 0x00000001)
++{
++    Scope (\_SB)
++    {
++        Device (SMCG)
++        {
++            Name (_HID, "NTAS0052")
++            Name (_UID, Zero)
++            Name (_CCA, Zero)
++
++            Method (_STA, 0, NotSerialized)
++            {
++                Return (0x0F)
++            }
++
++            Name (_CRS, ResourceTemplate ()
++            {
++                // SMC ASC CPU block plus its mailbox at +0x8000.
++                QWordMemory (
++                    ResourceConsumer,
++                    PosDecode,
++                    MinFixed,
++                    MaxFixed,
++                    NonCacheable,
++                    ReadWrite,
++                    0x0000000000000000,
++                    0x000000038C600000,
++                    0x000000038C60BFFF,
++                    0x0000000000000000,
++                    0x000000000000C000
++                    )
++                // SMC coprocessor SRAM (1 MiB on J715).
++                QWordMemory (
++                    ResourceConsumer,
++                    PosDecode,
++                    MinFixed,
++                    MaxFixed,
++                    NonCacheable,
++                    ReadWrite,
++                    0x0000000000000000,
++                    0x000000038DE00000,
++                    0x000000038DEFFFFF,
++                    0x0000000000000000,
++                    0x0000000000100000
++                    )
++            })
++
++            Name (_DSD, Package ()
++            {
++                ToUUID ("daffd814-6eba-4d8c-8a91-bc9bbf4aa301"),
++                Package ()
++                {
++                    Package () { "ntasp,smc-asc-base", 0x000000038C600000 },
++                    Package () { "ntasp,smc-asc-size", 0x4000 },
++                    Package () { "ntasp,smc-mailbox-base", 0x000000038C608000 },
++                    Package () { "ntasp,smc-mailbox-size", 0x4000 },
++                    Package () { "ntasp,smc-sram-base", 0x000000038DE00000 },
++                    Package () { "ntasp,smc-sram-size", 0x100000 },
++                    Package () { "ntasp,smc-rtkit-endpoint", 0x20 },
++                    Package () { "ntasp,smc-gpio-key-format", "gP%02x" },
++                    Package () { "ntasp,smc-gpio-cmd-output", 0x01000000 },
++                    Package () { "ntasp,smc-gpio-pin-afe-reset", 28 },
++                    Package () { "ntasp,smc-gpio-pin-stm-reset", 29 },
++                    Package () { "ntasp,preboot-owner", "iBoot" }
++                }
 +            })
 +        }
 +    }
@@ -1420,10 +1591,10 @@ index 0000000..498fded
 +  gAppleSiliconPkgTokenSpaceGuid.PcdBootArgsPointer
 diff --git a/Platform/MacBookAir15M4Pkg/Drivers/J715DxeSmokeDxe/J715DxeSmokeDxe.c b/Platform/MacBookAir15M4Pkg/Drivers/J715DxeSmokeDxe/J715DxeSmokeDxe.c
 new file mode 100644
-index 0000000..610c17f
+index 0000000..5dad71a
 --- /dev/null
 +++ b/Platform/MacBookAir15M4Pkg/Drivers/J715DxeSmokeDxe/J715DxeSmokeDxe.c
-@@ -0,0 +1,535 @@
+@@ -0,0 +1,542 @@
 +/** @file
 +  J715 DXE + UEFI console smoke under the Aura hypervisor.
 +
@@ -1615,10 +1786,14 @@ index 0000000..610c17f
 +  IN EFI_DEVICE_PATH_PROTOCOL  *Path
 +  )
 +{
-+  CONST CHAR16  *Want = L"\\EFI\\BOOT\\BOOTAA64.EFI";
++  STATIC CONST CHAR16 *CONST  Wants[] = {
++    L"\\EFI\\BOOT\\BOOTAA64.EFI",
++    L"\\EFI\\MICROSOFT\\BOOT\\BOOTMGFW.EFI",
++  };
 +  CHAR16        *Name;
 +  UINTN         Chars;
 +  UINTN         Index;
++  UINTN         W;
 +
 +  for ( ; Path != NULL && !IsDevicePathEnd (Path); Path = NextDevicePathNode (Path)) {
 +    if ((DevicePathType (Path) != MEDIA_DEVICE_PATH) || (DevicePathSubType (Path) != MEDIA_FILEPATH_DP)) {
@@ -1627,14 +1802,17 @@ index 0000000..610c17f
 +
 +    Name  = ((FILEPATH_DEVICE_PATH *)Path)->PathName;
 +    Chars = (DevicePathNodeLength (Path) - sizeof (EFI_DEVICE_PATH_PROTOCOL)) / sizeof (CHAR16);
-+    for (Index = 0; Index < Chars && Want[Index] != 0; Index++) {
-+      if (CharToUpper (Name[Index]) != Want[Index]) {
-+        break;
++    for (W = 0; W < ARRAY_SIZE (Wants); W++) {
++      CONST CHAR16  *Want = Wants[W];
++      for (Index = 0; Index < Chars && Want[Index] != 0; Index++) {
++        if (CharToUpper (Name[Index]) != Want[Index]) {
++          break;
++        }
 +      }
-+    }
 +
-+    if ((Want[Index] == 0) && ((Index == Chars) || (Name[Index] == 0))) {
-+      return TRUE;
++      if ((Want[Index] == 0) && ((Index == Chars) || (Name[Index] == 0))) {
++        return TRUE;
++      }
 +    }
 +  }
 +
@@ -2204,13 +2382,15 @@ index 0000000..9ff39d5
 +
 +#endif
 diff --git a/Platform/MacBookAir15M4Pkg/MacBookAir15M4.dsc b/Platform/MacBookAir15M4Pkg/MacBookAir15M4.dsc
-index b1eca3d..1d61a68 100644
+index b1eca3d..7d5bcde 100644
 --- a/Platform/MacBookAir15M4Pkg/MacBookAir15M4.dsc
 +++ b/Platform/MacBookAir15M4Pkg/MacBookAir15M4.dsc
-@@ -18,6 +18,53 @@
+@@ -17,9 +17,56 @@
+ ################################################################################
  
  [Defines]
-   DEFINE T8132_SYSTEM_MEMORY_SIZE = 0x200000000
+-  DEFINE T8132_SYSTEM_MEMORY_SIZE = 0x200000000
++  DEFINE T8132_SYSTEM_MEMORY_SIZE = 0x280000000
 +!ifndef J715_PREPI_SMOKE
 +  DEFINE J715_PREPI_SMOKE = FALSE
 +!endif
@@ -2259,8 +2439,11 @@ index b1eca3d..1d61a68 100644
 +  DEFINE APPLE_SERIAL_PORT_NULL = TRUE
 +!endif
    PLATFORM_NAME                  = MacBookAir15M4
-   DEFINE NTASI_ENABLE_WIRELESS_DART_HANDOFF = 0
+-  DEFINE NTASI_ENABLE_WIRELESS_DART_HANDOFF = 0
++  DEFINE NTASI_ENABLE_WIRELESS_DART_HANDOFF = 1
    DEFINE NTASI_ENABLE_XHC2 = 1
+   # The PIPE switch is a firmware capability, selected per build.
+   # With xhc2 on the switch finishes port 2; with it off, phase 1 finishes only
 @@ -134,6 +181,38 @@
  
  [BuildOptions.common]
@@ -2308,7 +2491,7 @@ index b1eca3d..1d61a68 100644
    #
    # Finish exactly the deferred USB3 PIPE selected by the sealed build:
    # 0x2 = left boot-volume port for phase-1 no-XHC2 isolation;
-@@ -192,10 +272,40 @@
+@@ -192,10 +272,46 @@
  
  [Components.common]
  
@@ -2336,6 +2519,12 @@ index b1eca3d..1d61a68 100644
  !include AppleSiliconPkg/AppleSiliconPkg.dsc.inc
  !include AppleSiliconPkg/FrontpageDsc.inc
 +
++[Components.common]
++  AppleSiliconPkg/Drivers/CarrierAhciDxe/CarrierAhciDxe.inf
++  MdeModulePkg/Bus/Pci/SataControllerDxe/SataControllerDxe.inf
++  MdeModulePkg/Bus/Ata/AtaAtapiPassThru/AtaAtapiPassThru.inf
++  MdeModulePkg/Bus/Ata/AtaBusDxe/AtaBusDxe.inf
++
 +!if $(J715_WBM_SMOKE) == TRUE
 +[LibraryClasses.AARCH64]
 +  CpuExceptionHandlerLib|AppleSiliconPkg/Library/AuraArmExceptionLib/AuraArmExceptionLib.inf
@@ -2351,7 +2540,7 @@ index b1eca3d..1d61a68 100644
 +  gAppleSiliconPkgTokenSpaceGuid.PcdSystemMemoryUefiRegionSize|0x10000000
 +!endif
 diff --git a/Platform/MacBookAir15M4Pkg/MacBookAir15M4.fdf b/Platform/MacBookAir15M4Pkg/MacBookAir15M4.fdf
-index 394ecca..ae8aa82 100644
+index 394ecca..dff5dc0 100644
 --- a/Platform/MacBookAir15M4Pkg/MacBookAir15M4.fdf
 +++ b/Platform/MacBookAir15M4Pkg/MacBookAir15M4.fdf
 @@ -55,7 +55,11 @@ DATA = {
@@ -2367,7 +2556,7 @@ index 394ecca..ae8aa82 100644
    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, # flags
    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, # res2
    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, # res3
-@@ -107,21 +111,53 @@ FvNameGuid         = 02e6c12f-69f7-4626-b5de-e3cfd6c0dc56
+@@ -107,21 +111,57 @@ FvNameGuid         = 02e6c12f-69f7-4626-b5de-e3cfd6c0dc56
    # See AppleSiliconPkg/AppleSiliconFvMain.fdf.inc.
    #
    DEFINE PLATFORM_PKG = MacBookAir15M4Pkg
@@ -2402,6 +2591,10 @@ index 394ecca..ae8aa82 100644
    DEFINE PLATFORM_ENABLE_GENERIC_ACPI = TRUE
  
    !include AppleSiliconPkg/AppleSiliconFvMain.fdf.inc
++  INF MdeModulePkg/Bus/Pci/SataControllerDxe/SataControllerDxe.inf
++  INF MdeModulePkg/Bus/Ata/AtaAtapiPassThru/AtaAtapiPassThru.inf
++  INF MdeModulePkg/Bus/Ata/AtaBusDxe/AtaBusDxe.inf
++  INF AppleSiliconPkg/Drivers/CarrierAhciDxe/CarrierAhciDxe.inf
 +!if $(J715_DXE_SMOKE) == TRUE
 +  INF MacBookAir15M4Pkg/Drivers/J715DxeSmokeDxe/J715DxeSmokeDxe.inf
 +!endif
@@ -2534,6 +2727,19 @@ index b31e2ab..9a99dd2 100644
    return RegisterRamdisk ((UINTN)DestinationRamdiskPtr, RamDiskSize, FALSE);
 +#endif
  }
+diff --git a/Silicon/Apple/AppleSiliconPkg/Include/CarrierAhciHandshake.h b/Silicon/Apple/AppleSiliconPkg/Include/CarrierAhciHandshake.h
+index 5e34b2a..0c428af 100644
+--- a/Silicon/Apple/AppleSiliconPkg/Include/CarrierAhciHandshake.h
++++ b/Silicon/Apple/AppleSiliconPkg/Include/CarrierAhciHandshake.h
+@@ -114,6 +114,8 @@ CarrierAhciBoardFind (
+     { "J804", 0xF40000000ULL, 0x4000ULL, 990, 0x804A },
+     // MacBook Air 15" M5 (T8142); aura's T8142 carrier AHCI SPI.
+     { "J815", 0xF40000000ULL, 0x4000ULL, 972, 0x815A },
++    // MacBook Air 15" M4 (T8132); aura's T8132 carrier AHCI SPI.
++    { "J715", 0xF40000000ULL, 0x4000ULL, 990, 0x715A },
+   };
+   UINTN                            Index;
+ 
 diff --git a/Silicon/Apple/AppleSiliconPkg/Include/J715AllocatePagesTrace.h b/Silicon/Apple/AppleSiliconPkg/Include/J715AllocatePagesTrace.h
 new file mode 100644
 index 0000000..ab5343b
