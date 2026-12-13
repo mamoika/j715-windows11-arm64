@@ -1,0 +1,3333 @@
+diff --git a/Makefile b/Makefile
+index bef92361..ae5a7d4b 100644
+--- a/Makefile
++++ b/Makefile
+@@ -126,11 +126,26 @@ ifeq ($(J715_MU_SMOKE),1)
+ ifneq ($(WINDOWS)$(WINDOWS_PROXY_ONLY),11)
+ $(error J715_MU_SMOKE=1 requires WINDOWS=1 and WINDOWS_PROXY_ONLY=1)
+ endif
+-ifneq ($(filter 1,$(CHAINLOADING) $(BRINGUP) $(J715_SMOKE)),)
++ifneq ($(filter 1,$(CHAINLOADING) $(BRINGUP) $(J715_SMOKE) $(J715_MU_DXE_SMOKE)),)
+ $(error J715_MU_SMOKE=1 requires a self-contained Stage 1 and is mutually exclusive with J715_SMOKE=1)
+ endif
+ CFG += AURA_J715_MU_SMOKE
+ endif
++ifeq ($(J715_MU_DXE_SMOKE),1)
++ifneq ($(WINDOWS)$(WINDOWS_PROXY_ONLY),11)
++$(error J715_MU_DXE_SMOKE=1 requires WINDOWS=1 and WINDOWS_PROXY_ONLY=1)
++endif
++ifneq ($(filter 1,$(CHAINLOADING) $(BRINGUP) $(J715_SMOKE) $(J715_MU_SMOKE)),)
++$(error J715_MU_DXE_SMOKE=1 requires a self-contained Stage 1 and excludes the other J715 smokes)
++endif
++CFG += AURA_J715_MU_DXE_SMOKE
++endif
++ifeq ($(J715_MTP),1)
++ifneq ($(J715_MU_DXE_SMOKE),1)
++$(error J715_MTP=1 requires J715_MU_DXE_SMOKE=1)
++endif
++CFG += AURA_J715_MTP
++endif
+ ifeq ($(RELEASE),1)
+ CFG += RELEASE
+ endif
+@@ -358,6 +373,9 @@ endif
+ ifeq ($(J715_MU_SMOKE),1)
+ HV_OBJECTS += hv/windows/hv_j715_mu_smoke.o
+ endif
++ifeq ($(J715_MU_DXE_SMOKE),1)
++HV_OBJECTS += hv/windows/hv_j715_mu_dxe_smoke.o
++endif
+ 
+ OBJECTS := \
+ 	boot_storage.o \
+diff --git a/docs/j715-m4-winpe-bringup.md b/docs/j715-m4-winpe-bringup.md
+new file mode 100644
+index 00000000..a737a4e6
+--- /dev/null
++++ b/docs/j715-m4-winpe-bringup.md
+@@ -0,0 +1,74 @@
++# Apple MacBook Air 15-inch M4 (`Mac16,13` / `J715` / `T8132`) — Windows 11 ARM64 WinPE Bringup
++
++Hardware-verified milestone: **Windows 11 ARM64 (Build 26100) WinPE boots cleanly on all 10 cores (6 E-cores + 4 P-cores) of an Apple M4 MacBook Air (`Mac16,13`, board `J715`, SoC `T8132`) and renders `cmd.exe` on the built-in 2880×1864 panel with zero BugChecks.**
++
++Built on top of [Aurora Silicon Aura](https://github.com/aurora-silicon/aura) and [Aurora Silicon Project Mu](https://github.com/aurora-silicon/mu).
++
++## Repositories & Exact Branches
++
++- **Aura (EL2 hypervisor / bootloader):** `https://github.com/mamoika/aura` — branch `j715-winpe-bringup`
++- **Project Mu (UEFI firmware):** `https://github.com/mamoika/mu` — branch `j715-winpe-bringup`
++
++```bash
++git clone -b j715-winpe-bringup https://github.com/mamoika/aura.git
++git clone -b j715-winpe-bringup https://github.com/mamoika/mu.git
++```
++
++## Hardware-Verified Milestones on Physical M4 (`J715`, `T8132`)
++
++1. **vGICv3 Carrier & Trap-All CPU Interface (`T8132`):**
++   - Emulated GICv3 distributor (`0xf00000000`) and redistributors (`0xf10000000`) with `soft_gic_cpuif = true` and architectural timer PPIs 17 (`CNTP`) / 18 (`CNTV`) gated via `VM_TMR_FIQ_ENA_EL2`.
++2. **10-Core SMP Bringup (BSP = CPU 6):**
++   - `T8132_BOOT_CPU_UID = 6` (`MPIDR 0x10100`, cluster 1 P-core 0) placed first in `MADT_Static.aslc` per ACPI 6.3 §5.2.12.14.
++   - `hv_psci_turn_on_cpu()` returns `PSCI_STATUS_ALREADY_ON` for `boot_cpu_idx`.
++   - All 10 cores (`cpus=0x3ff`) come online with balanced `ack == eoi`, `CNTV` PPI 18 ticks, SGI/IPIs, and `WFI` idle (`HalProcessorIdle`).
++3. **WBM / `winload.efi` / Kernel / EL0 PMU Emulation:**
++   - Emulates `PMCCNTR_EL0` and PMU system registers across Windows Boot Manager, `winload.efi`, `ntoskrnl.exe`, and EL0 user-mode processes (`smss.exe`, `wininit.exe`, `csrss.exe`, `winlogon.exe`, `winpeshl.exe`, `cmd.exe`).
++   - Handles Windows' Spectre-BHB frontend vector table (`KiArm64ExceptionBhbSbVectors` at `nt+0x630800`) branching directly into `KiArm64ExceptionVectors` (`nt+0x636800`).
++4. **Live Display (`HV_WINDOWS_FB_SHADOW`):**
++   - Converts Windows `BasicDisplay.sys` 8-bit BGRA8888 shadow framebuffer to Apple's native 10-bit `X2R10G10B10` 2880×1864 panel.
++
++## Build Overview (macOS Apple Silicon Host)
++
++> **Note:** No Microsoft / Windows binaries are included in this repository. Supply your own legally obtained Windows 11 ARM64 (Build 26100) ISO / WinPE image.
++
++### 1. Build Project Mu (`MACBOOKAIR15M4_EFI.fd`)
++
++```bash
++cd mu
++AURORA_J715_DXE_SMOKE=TRUE \
++AURORA_J715_BDS_SMOKE=TRUE \
++AURORA_J715_RAMDISK_SMOKE=TRUE \
++AURORA_J715_WBM_SMOKE=TRUE \
++  ./Tools/mu-build j715
++```
++
++### 2. Build Aura (`build/aura.bin`)
++
++```bash
++cd aura
++make WINDOWS=1 WINDOWS_PROXY_ONLY=1 J715_MU_DXE_SMOKE=1 -j8
++```
++
++### 3. Prepare WinPE RAM Disk (< 460 MiB Mach-O Limit)
++
++iBoot rejects custom kernelcaches larger than ~512 MiB (`Błąd uruchamiania własnego jądra`). Pack a trimmed Windows 11 ARM64 WinPE `boot.wim` (using non-solid LZX compression via `wimlib-imagex`, **not** `--solid`/LZMS) containing `Windows\INF` (including `errata.inf`), `Windows\WinSxS` manifests/common-controls, `BasicDisplay.sys`, `BasicRender.sys`, `wininit.exe`, `csrss.exe`, `winlogon.exe`, `winpeshl.exe`, and `cmd.exe` using `mu/Tools/j715-ramdisk-smoke.py`.
++
++### 4. Pack the Single-File Mach-O Boot Image
++
++```bash
++python3 aura/tools/pack_j715_mu_smoke.py \
++  --mode dxe \
++  --ramdisk-header hdr-J715-RDK.bin \
++  --ramdisk J715-RDK.img \
++  aura/build/aura.bin \
++  /path/to/MACBOOKAIR15M4_EFI.fd \
++  j715-mu-winpe-gui.macho
++```
++
++Enroll `j715-mu-winpe-gui.macho` onto a dedicated lab APFS volume via `kmutil configure-boot` in macOS Recovery Terminal (keep your primary `Macintosh HD` untouched).
++
++## Known Next Steps
++
++- Input (MTP keyboard/trackpad or USB HID).
++- Stage-2 / NVMe loading so full >512 MiB Windows 11 ARM64 Setup and installed OS volumes can boot directly from disk without the iBoot Mach-O size limit.
+diff --git a/src/fb.c b/src/fb.c
+index f9ae38f9..724dadd5 100644
+--- a/src/fb.c
++++ b/src/fb.c
+@@ -427,6 +427,37 @@ ssize_t fb_console_write(const char *bfr, size_t len)
+     return wrote;
+ }
+ 
++/*
++ * Draw one line of text straight into the scanout buffer, `line` text rows above the
++ * bottom edge, whatever the console state is.  It bypasses the shadow buffer on
++ * purpose: a guest owns the panel while this runs, and copying the shadow back would
++ * paint over it.  Only the line itself is overwritten.  Used for live diagnostics
++ * that must stay readable while the guest is still running (or hung).
++ */
++void fb_overlay_text(u32 line, const char *text)
++{
++    if (!console.initialized || !fb.hwptr || !console.font.ptr || !text)
++        return;
++
++    const u32 fw = console.font.width, fh = console.font.height;
++    if (!fw || !fh || (line + 2) * fh > fb.height)
++        return;
++
++    const u32 y0 = fb.height - (line + 2) * fh;
++    const u32 cols = fb.width / fw;
++    for (u32 col = 0; col < cols; col++) {
++        u8 c = *text ? (u8)*text++ : ' ';
++        if (c < 0x20 || c >= 0x7f)
++            c = '?';
++        for (u32 i = 0; i < fh; i++) {
++            u32 *row = fb.hwptr + (size_t)(y0 + i) * fb.stride + col * fw;
++            for (u32 j = 0; j < fw; j++)
++                row[j] = rgb2pixel(font_get_pixel(c, j, i));
++        }
++    }
++    sysop("dsb sy");
++}
++
+ static bool fb_console_iodev_can_write(void *opaque)
+ {
+     UNUSED(opaque);
+diff --git a/src/fb.h b/src/fb.h
+index 30112d8e..0fc951f0 100644
+--- a/src/fb.h
++++ b/src/fb.h
+@@ -55,5 +55,6 @@ void fb_improve_logo(void);
+ void fb_console_scroll(u32 n);
+ void fb_console_reserve_lines(u32 n);
+ ssize_t fb_console_write(const char *bfr, size_t len);
++void fb_overlay_text(u32 line, const char *text);
+ 
+ #endif
+diff --git a/src/hv/windows/hv.c b/src/hv/windows/hv.c
+index 66c28ec8..f8416f1a 100644
+--- a/src/hv/windows/hv.c
++++ b/src/hv/windows/hv.c
+@@ -31,6 +31,9 @@
+ #ifdef AURA_J715_MU_SMOKE
+ #include "hv_j715_mu_smoke.h"
+ #endif
++#ifdef AURA_J715_MU_DXE_SMOKE
++#include "hv_j715_mu_dxe_smoke.h"
++#endif
+ #include "windows_gpu_fw.h"
+ #include "malloc.h"
+ #include "mcc.h"
+@@ -321,7 +324,11 @@ void hv_kick_cpu(int cpu)
+  */
+ void hv_safe_reset(const char *why)
+ {
+-    if (hv_standalone_mu_active()) {
++    bool show_panel = hv_standalone_mu_active();
++#ifdef AURA_J715_MU_DXE_SMOKE
++    show_panel = show_panel || hv_j715_mu_dxe_smoke_active();
++#endif
++    if (show_panel) {
+         hv_fb_shadow_ctl(HV_FB_SHADOW_CTL_PAUSE);
+         fb_set_active(true);
+         printf("\nHV: SAFE RESET on cpu%d: %s\n", smp_id(), why);
+@@ -576,13 +583,22 @@ static int hv_join_cpus(void)
+         __atomic_store_n(&hv_should_exit[i], true, __ATOMIC_RELEASE);
+     spin_unlock(&bhl);
+ 
++    u64 join_budget_s = 30;
++#ifdef AURA_J715_MU_DXE_SMOKE
++    /* The J715 smoke must report before its 90 s hardware reset. */
++    if (hv_j715_mu_dxe_smoke_active()) {
++        join_budget_s = 8;
++        hv_j715_mu_dxe_smoke_overlay_step("joining: stopping watchdog CPU", -1);
++    }
++#endif
++
+     if (hv_wdt_stop()) {
+         printf("HV: watchdog CPU did not stop; returning to proxy\n");
+         ret = -1;
+     }
+ 
+-    /* Single overall 30 s budget across all secondary CPUs (not 30 s * CPUs). */
+-    u64 deadline = timeout_calculate(30 * USEC_PER_SEC);
++    /* Single overall budget across all secondary CPUs (not budget * CPUs). */
++    u64 deadline = timeout_calculate(join_budget_s * USEC_PER_SEC);
+     u64 freq = mrs(CNTFRQ_EL0);
+     for (int i = 0; i < MAX_CPUS; i++) {
+         if (i == boot_cpu_idx)
+@@ -593,6 +609,9 @@ static int hv_join_cpus(void)
+         if (!started)
+             continue;
+         printf("HV: Waiting for CPU %d to exit\n", i);
++#ifdef AURA_J715_MU_DXE_SMOKE
++        hv_j715_mu_dxe_smoke_overlay_step("joining: waiting for CPU", i);
++#endif
+ #ifdef ESP_STAGE2
+         hv_fb_logstrip_refresh();
+ #endif
+@@ -2553,6 +2572,15 @@ static void hv_windows_request_exit(int reason)
+     }
+ }
+ 
++#ifdef AURA_J715_MU_DXE_SMOKE
++void hv_j715_stop_after_kernel_fault(void)
++{
++    hv_j715_mu_dxe_smoke_overlay_step("kernel exception captured on CPU", smp_id());
++    hv_windows_request_exit(1);
++    hv_maybe_exit();
++}
++#endif
++
+ /* Request first, then let the exception proxy rendezvous/unlock/exit.
+  * The boot CPU also observes this flag and performs the normal join path. */
+ void hv_windows_abort_guest(void)
+@@ -2564,6 +2592,9 @@ void hv_windows_abort_guest(void)
+  * the physical host remains in the proxy for an explicit subsequent boot. */
+ void hv_windows_system_exit(bool reset)
+ {
++#ifdef AURA_J715_MU_DXE_SMOKE
++    hv_j715_mu_dxe_smoke_capture_bugcheck();
++#endif
+     hv_windows_request_exit(reset ? 2 : 1);
+     __atomic_and_fetch(&hv_cpus_in_guest, ~BIT(smp_id()), __ATOMIC_ACQUIRE);
+ #ifdef ESP_STAGE2
+@@ -3089,6 +3120,23 @@ void hv_tick(struct exc_info *ctx)
+         hv_windows_request_exit(1);
+         return;
+     }
++#endif
++#ifdef AURA_J715_MU_DXE_SMOKE
++    if (ctx)
++        hv_j715_mu_dxe_smoke_sample(ctx->elr, ctx->regs[30]);
++    {
++        u64 cpu_mask = 0;
++        for (int cpu = 0; cpu < MAX_CPUS && cpu < 64; cpu++)
++            if (__atomic_load_n(&hv_started_cpus[cpu], __ATOMIC_RELAXED))
++                cpu_mask |= BIT(cpu);
++        hv_j715_mu_dxe_smoke_overlay(cpu_mask,
++                                     __atomic_load_n(&hv_windows_exit_reason, __ATOMIC_RELAXED));
++    }
++    if (hv_j715_mu_dxe_smoke_should_exit()) {
++        hv_j715_mu_dxe_smoke_overlay_step("exit requested by tick on CPU", smp_id());
++        hv_windows_request_exit(1);
++        return;
++    }
+ #endif
+     if (smp_id() != hv_tick_cpu_last) {
+         /* SError A/B: the arm is in the log, with the time of each handover. */
+diff --git a/src/hv/windows/hv_ahci.c b/src/hv/windows/hv_ahci.c
+index 159dc5d5..59357384 100644
+--- a/src/hv/windows/hv_ahci.c
++++ b/src/hv/windows/hv_ahci.c
+@@ -731,8 +731,10 @@ void hv_ahci_guest_entered(void)
+         hv_ahci_nvme_guest_entered();
+         return;
+     }
+-    desc->last_exit = 0;
+-    desc_state(HV_AHCI_RUNNING);
++    if (desc) {
++        desc->last_exit = 0;
++        desc_state(HV_AHCI_RUNNING);
++    }
+ }
+ 
+ void hv_ahci_guest_exited(int status)
+@@ -745,9 +747,11 @@ void hv_ahci_guest_exited(int status)
+         hv_ahci_report();
+         return;
+     }
+-    desc->last_exit = status;
+-    desc->alive_cntpct = mrs(CNTPCT_EL0);
+-    desc_seal();
++    if (desc) {
++        desc->last_exit = status;
++        desc->alive_cntpct = mrs(CNTPCT_EL0);
++        desc_seal();
++    }
+     hv_ahci_report();
+ }
+ 
+@@ -770,7 +774,7 @@ void hv_ahci_report(void)
+     report_next = now + 10 * mrs(CNTFRQ_EL0);
+     if (nvme_mode)
+         hv_ahci_nvme_report(exited);
+-    if (entered && !exited && !nvme_mode) {
++    if (entered && !exited && !nvme_mode && desc) {
+         /* The store's heartbeat (see alive_cntpct): this session still owns it. */
+         desc->alive_cntpct = now;
+         desc_seal();
+@@ -791,6 +795,43 @@ u64 hv_ahci_commands(void)
+     return __atomic_load_n(&model.stats.commands, __ATOMIC_RELAXED);
+ }
+ 
++int hv_ahci_attach_j715_ram(u64 guest_lo, u64 guest_size, u64 backing_pa, u64 backing_bytes)
++{
++    if (attached || entered || !guest_size || backing_bytes < HV_AHCI_MIN_DISK ||
++        (backing_bytes & (AHCI_MODEL_SECTOR - 1)))
++        return -1;
++    ahci_enabled = true;
++    ram_lo = guest_lo;
++    ram_hi = guest_lo + guest_size;
++    store_base = backing_pa;
++    disk_bytes = backing_bytes;
++    desc = NULL;
++    nvme_mode = false;
++    env = (struct ahci_env){.guest_span = env_span,
++                            .read = env_read,
++                            .write = env_write,
++                            .flush = env_flush,
++                            .irq_level = env_irq,
++                            .log = env_log,
++                            .opaque = NULL,
++                            .sectors = backing_bytes / AHCI_MODEL_SECTOR,
++                            .command = env_command,
++                            .phys_log2 = 3,
++                            .read_only = false,
++                            .serial = "AURA-J715-AHCI000001",
++                            .firmware = "D1.0",
++                            .model_name = "Aura J715 AHCI disk"};
++    ahci_model_init(&model, &env);
++    if (hv_map_hook(HV_AHCI_ABAR, hv_ahci_mmio, HV_AHCI_ABAR_SIZE) < 0) {
++        ahci_enabled = false;
++        return -1;
++    }
++    attached = true;
++    printf("HV: J715 AHCI: attached %lu MiB RAM disk at 0x%lx; ABAR 0x%lx hooked, SPI %u\n",
++           backing_bytes >> 20, backing_pa, HV_AHCI_ABAR, HV_AHCI_INTID);
++    return 0;
++}
++
+ /* ---- the fatal report (hv_fatal.h) ------------------------------------------------------- */
+ 
+ static u64 trace_age_us(u64 now, u64 then, u64 freq)
+diff --git a/src/hv/windows/hv_ahci.h b/src/hv/windows/hv_ahci.h
+index c7c284a6..1018d59b 100644
+--- a/src/hv/windows/hv_ahci.h
++++ b/src/hv/windows/hv_ahci.h
+@@ -133,6 +133,7 @@ _Static_assert(__builtin_offsetof(struct hv_ahci_store_desc, host_note) == 0x200
+ /* hv_windows_configure(HV_WINDOWS_T8152_AHCI). */
+ void hv_ahci_enable(void);
+ bool hv_ahci_enabled(void);
++int hv_ahci_attach_j715_ram(u64 guest_lo, u64 guest_size, u64 backing_pa, u64 backing_bytes);
+ 
+ /* P_HV_WINDOWS_AHCI. Returns the op's value, or HV_AHCI_ERROR with the reason printed. */
+ u64 hv_ahci_proxy(u64 op, u64 a1, u64 a2, u64 a3, u64 a4);
+diff --git a/src/hv/windows/hv_aic_alias.c b/src/hv/windows/hv_aic_alias.c
+index 089ba60e..4a034fde 100644
+--- a/src/hv/windows/hv_aic_alias.c
++++ b/src/hv/windows/hv_aic_alias.c
+@@ -379,8 +379,17 @@ static const struct hv_aic_alias hv_aic_aliases_t6030[] = {
+     {818, 818},  /* sgx: GPU ASC (< 1020 identity) */
+ };
+ 
++static const struct hv_aic_alias hv_aic_aliases_t8132[] = {
++    {995, 1341}, /* usb-drd1: left-rear USB-C, dwc3 xHCI */
++    {991, 1093}, /* dockchannel-mtp: free GSIV on the J715 ADT */
++};
++
+ static const struct hv_aic_alias *hv_aic_alias_table(u32 *count)
+ {
++    if (chip_id == T8132) {
++        *count = board_id == 0x2e ? ARRAY_SIZE(hv_aic_aliases_t8132) : 1;
++        return hv_aic_aliases_t8132;
++    }
+     /*
+      * Runtime-gated, not compile-time: the same m1n1 binary is chainloaded
+      * onto other targets, and an alias is only ever correct for the SoC whose
+diff --git a/src/hv/windows/hv_exc.c b/src/hv/windows/hv_exc.c
+index 1fbb0083..3407766d 100644
+--- a/src/hv/windows/hv_exc.c
++++ b/src/hv/windows/hv_exc.c
+@@ -10,6 +10,9 @@
+ #include "hv_ave_j804.h"
+ #include "hv_isp_j804.h"
+ #include "hv_sep_j804.h"
++#ifdef AURA_J715_MU_DXE_SMOKE
++#include "hv_j715_mu_dxe_smoke.h"
++#endif
+ 
+ #ifdef ENABLE_NATIVE_AIC_PASSTHROUGH
+ /*
+@@ -1032,6 +1035,15 @@ static void _hv_exc_proxy(struct exc_info *ctx, uartproxy_boot_reason_t reason,
+         .info = ctx,
+     };
+ 
++#ifdef AURA_J715_MU_DXE_SMOKE
++    if (hv_j715_mu_dxe_smoke_active()) {
++        hv_j715_mu_dxe_smoke_record_proxy_trap(ctx, reason, type);
++        hv_windows_abort_guest();
++        spin_unlock(&bhl);
++        hv_exit_guest(); // does not return
++    }
++#endif
++
+     if (hv_standalone_mu_active()) {
+         hv_fb_shadow_ctl(HV_FB_SHADOW_CTL_PAUSE);
+         fb_set_active(true);
+@@ -3117,6 +3129,8 @@ void hv_exc_sync(struct exc_info *ctx)
+     hv_wdt_breadcrumb('s');
+ }
+ 
++u64 hv_j715_mtp_irq_count = 0;
++
+ void hv_exc_irq(struct exc_info *ctx)
+ {
+ #ifdef ENABLE_NATIVE_AIC_PASSTHROUGH
+@@ -3234,6 +3248,8 @@ void hv_exc_irq(struct exc_info *ctx)
+     u32 reason = aic_ack();
+     u32 irq = FIELD_GET(AIC_EVENT_NUM, reason);
+     int type = FIELD_GET(AIC_EVENT_TYPE, reason);
++    if (type == AIC_EVENT_TYPE_HW && irq == 1093)
++        __atomic_add_fetch(&hv_j715_mtp_irq_count, 1, __ATOMIC_RELAXED);
+ 
+ #ifdef ENABLE_NATIVE_AIC_PASSTHROUGH
+     /*
+diff --git a/src/hv/windows/hv_exc_gic.c b/src/hv/windows/hv_exc_gic.c
+index cd9d1899..2d662d47 100644
+--- a/src/hv/windows/hv_exc_gic.c
++++ b/src/hv/windows/hv_exc_gic.c
+@@ -133,6 +133,12 @@ struct hv_t8152_cpuif_aux t8152_cpuif_aux[MAX_CPUS];
+ u32 t8152_raise_by_intid[GICV3_CPUIF_NR_INTID];
+ u32 t8152_ack_by_intid[GICV3_CPUIF_NR_INTID];
+ u64 t8152_raise_count[MAX_CPUS];
++#ifdef AURA_J715_MU_DXE_SMOKE
++static u32 j715_ack_p17[MAX_CPUS];
++static u32 j715_ack_p18[MAX_CPUS];
++static u32 j715_ack_sgi[MAX_CPUS];
++static u32 j715_sgi_sent[MAX_CPUS];
++#endif
+ 
+ /* Lowest INTID set in a CPU-interface bitmap, or -1. */
+ int hv_t8152_first_set(const u32 *map)
+@@ -153,7 +159,7 @@ static bool t8152_mu_icc_logged[MAX_CPUS];
+ 
+ bool hv_t8152_gic(void)
+ {
+-    return (chip_id == T8152 && hv_soft_gic_cpuif()) ||
++    return ((chip_id == T8152 || chip_id == T8132) && hv_soft_gic_cpuif()) ||
+            (hv_soc_caps_get()->supports_nv2 && hv_windows_soft_gic_trapall_enabled());
+ }
+ 
+@@ -620,6 +626,10 @@ static void hv_t8152_gic_send_sgi(u64 val)
+ {
+     u32 intid = gicv3_sgi1r_intid(val);
+     int self = smp_id();
++#ifdef AURA_J715_MU_DXE_SMOKE
++    if (self >= 0 && self < MAX_CPUS)
++        j715_sgi_sent[self]++;
++#endif
+ 
+     for (u16 frame = 0; frame < hv_vgic3_num_cpus(); frame++) {
+         int cpu = hv_vgic3_cpu_for_frame(frame);
+@@ -821,6 +831,14 @@ bool hv_handle_t8152_gic_cpuif(u64 reg, bool is_read, u64 rt, u64 regs[32])
+         gic_cpuif_ack_count[cpu]++;
+         if (fx.acknowledged < GICV3_CPUIF_NR_INTID)
+             __atomic_fetch_add(&t8152_ack_by_intid[fx.acknowledged], 1, __ATOMIC_RELAXED);
++#ifdef AURA_J715_MU_DXE_SMOKE
++        if (fx.acknowledged == (s32)HV_VGIC_TIMER_P_INTID)
++            j715_ack_p17[cpu]++;
++        else if (fx.acknowledged == (s32)HV_VGIC_TIMER_V_INTID)
++            j715_ack_p18[cpu]++;
++        else if (fx.acknowledged < 16)
++            j715_ack_sgi[cpu]++;
++#endif
+         if (!gic_cpuif_acked[cpu]) {
+             gic_cpuif_acked[cpu] = true;
+             printf("HV: T8152: guest acknowledged emulated INTID %d on CPU %d from pc 0x%lx\n",
+@@ -1647,3 +1665,23 @@ bool hv_handle_t8142_gic_cpuif(u64 reg, bool is_read, u64 rt, u64 regs[32], bool
+ 
+     return true;
+ }
++
++#ifdef AURA_J715_MU_DXE_SMOKE
++void hv_j715_print_percpu_telemetry(void)
++{
++    u16 nframes = hv_vgic3_num_cpus();
++    if (!nframes)
++        nframes = 10;
++    printf("J715 Per-CPU GIC/Timer/WFI (boot=CPU %d):\n", boot_cpu_idx);
++    for (u16 f = 0; f < nframes; f++) {
++        int c = hv_vgic3_cpu_for_frame(f);
++        if (c < 0 || c >= MAX_CPUS)
++            c = f;
++        u32 en0 = hv_vgic3_redist_enabled0(c);
++        printf("  cpu%d: ack=%u eoi=%u p17=%u p18=%u sgi=%u tx=%u wfi=%lu grp1=%u pmr=0x%02x en0=0x%x\n",
++               c, gic_cpuif_ack_count[c], gic_cpuif_eoi_count[c], j715_ack_p17[c], j715_ack_p18[c],
++               j715_ack_sgi[c], j715_sgi_sent[c], wfi_trap_count[c], t8152_cpuif[c].igrpen1,
++               t8152_cpuif[c].pmr, en0);
++    }
++}
++#endif
+diff --git a/src/hv/windows/hv_exc_sysreg.c b/src/hv/windows/hv_exc_sysreg.c
+index 9fec5652..ccfda9d2 100644
+--- a/src/hv/windows/hv_exc_sysreg.c
++++ b/src/hv/windows/hv_exc_sysreg.c
+@@ -1,6 +1,9 @@
+ /* SPDX-License-Identifier: MIT */
+ 
+ #include "hv_exc_internal.h"
++#ifdef AURA_J715_MU_DXE_SMOKE
++#include "hv_j715_mu_dxe_smoke.h"
++#endif
+ 
+ #ifdef ENABLE_NATIVE_AIC_PASSTHROUGH
+ static bool t8142_sysreg_assist_logged;
+@@ -219,6 +222,12 @@ bool hv_handle_msr_unlocked(struct exc_info *ctx, u64 iss)
+ 
+     regs[31] = 0;
+ 
++#ifdef AURA_J715_MU_DXE_SMOKE
++    if (!is_read && reg == SYSREG_ISS(sys_reg(3, 0, 12, 0, 0)) &&
++        hv_j715_winload_vbar_write(regs[rt]))
++        return true;
++#endif
++
+     hv_count_tlbi_trap(reg);
+ 
+     if (hv_handle_software_pmu(reg, is_read, rt, regs))
+@@ -1470,6 +1479,27 @@ bool hv_handle_aura_call(struct exc_info *ctx) {
+             return true;
+         }
+     }
++#ifdef AURA_J715_MU_DXE_SMOKE
++    if (ctx->regs[0] == 0x4a373135504d55ULL && FIELD_GET(ESR_EC, ctx->esr) == ESR_EC_HVC) {
++        ctx->regs[0] = hv_j715_wbm_install_pmu_vector(ctx->regs[1], ctx->regs[2]);
++        return true;
++    }
++    if (ctx->regs[0] == HV_SYSREG_ASSIST_CALL_MAGIC && hv_j715_mu_dxe_smoke_active()) {
++        u32 instruction = ctx->regs[1];
++        u64 output = 0;
++        /* J715 WBM reads the cycle counter while Mu still owns the EL1 vectors. */
++        bool handled = (instruction & 0xffffffe0U) == 0xd53b9d00U &&
++                       hv_handle_t8142_sysreg_assist(instruction, 0, &output);
++        if (handled && !t8142_sysreg_assist_logged) {
++            printf("HV: J715: forwarded PMCCNTR_EL0 read at ELR_EL1=0x%lx ESR_EL1=0x%lx\n",
++                   ctx->regs[3], ctx->regs[4]);
++            t8142_sysreg_assist_logged = true;
++        }
++        ctx->regs[0] = handled;
++        ctx->regs[1] = output;
++        return true;
++    }
++#endif
+     if (ctx->regs[0] == HV_SYSREG_ASSIST_CALL_MAGIC && hv_absent_pmuv3()) {
+         u64 output = 0;
+         bool handled = hv_handle_t8142_sysreg_assist((u32)ctx->regs[1], ctx->regs[2],
+@@ -1555,7 +1585,14 @@ bool hv_handle_aura_call(struct exc_info *ctx) {
+ bool hv_handle_smc(struct exc_info *ctx) {
+     if (hv_handle_aura_call(ctx))
+         return true;
+-    printf("PSCI SMC DEBUG: handling PSCI request 0x%lx\n", ctx->regs[0]);
++    u64 fn = ctx->regs[0];
++    static u32 unknown_smc_logs;
++    if ((fn & ~0x1fULL) == 0x84000000ULL || (fn & ~0x1fULL) == 0xc4000000ULL) {
++        printf("PSCI SMC DEBUG: handling PSCI request 0x%lx\n", fn);
++    } else if (__atomic_fetch_add(&unknown_smc_logs, 1, __ATOMIC_RELAXED) < 8) {
++        printf("PSCI SMC DEBUG: unknown SMC/HVC 0x%lx at ELR=0x%lx EC=0x%lx\n", fn, ctx->elr,
++               (ctx->esr >> 26) & 0x3f);
++    }
+     bool handled_smc = hv_handle_psci_smc(ctx);
+     return handled_smc;
+ }
+diff --git a/src/hv/windows/hv_exc_undef.c b/src/hv/windows/hv_exc_undef.c
+index 2989a9b1..f65f5978 100644
+--- a/src/hv/windows/hv_exc_undef.c
++++ b/src/hv/windows/hv_exc_undef.c
+@@ -1,6 +1,9 @@
+ /* SPDX-License-Identifier: MIT */
+ 
+ #include "hv_exc_internal.h"
++#ifdef AURA_J715_MU_DXE_SMOKE
++#include "hv_j715_mu_dxe_smoke.h"
++#endif
+ 
+ /*
+  * Chip tag for the absent-PMUv3 recovery's console lines.  The recovery started on T8142
+@@ -67,7 +70,8 @@ static u64 hv_absent_pmu_translate(u64 va, bool w, u64 len)
+  * the read case: it answers the same membership question because that is
+  * decided by the register, not the direction.
+  */
+-static bool hv_t8142_sysreg_assist_impl(u32 instruction, u64 input, u64 *output, bool probe)
++static bool hv_t8142_sysreg_assist_impl(u32 instruction, u64 input, u64 *output, bool probe,
++                                       bool pmu_only)
+ {
+     bool is_read;
+ 
+@@ -100,7 +104,7 @@ static bool hv_t8142_sysreg_assist_impl(u32 instruction, u64 input, u64 *output,
+      * that later services it are the same decision by construction.
+      */
+     if (!hv_handle_software_pmu(reg, is_read, rt, regs) &&
+-        !hv_handle_t8142_gic_cpuif(reg, is_read, rt, regs, probe))
++        (pmu_only || !hv_handle_t8142_gic_cpuif(reg, is_read, rt, regs, probe)))
+         return false;
+ 
+     if (output)
+@@ -120,13 +124,13 @@ bool hv_handle_t8142_sysreg_assist(u32 instruction, u64 input, u64 *output)
+             *output = value;
+         return true;
+     }
+-    return hv_t8142_sysreg_assist_impl(instruction, input, output, false);
++    return hv_t8142_sysreg_assist_impl(instruction, input, output, false, false);
+ }
+ 
+ /* Same decoder, asked without consequences -- see hv_t8142_sysreg_assist_impl. */
+ static bool hv_t8142_insn_is_absent_reg(u32 instruction)
+ {
+-    return hv_t8142_sysreg_assist_impl(instruction, 0, NULL, true);
++    return hv_t8142_sysreg_assist_impl(instruction, 0, NULL, true, false);
+ }
+ 
+ /*
+@@ -485,12 +489,8 @@ static bool hv_can_displace_vector_insn(u32 insn)
+  * invalidate is equally required: without it the ISB may retire before the
+  * invalidate has been observed.
+  */
+-/* Automatic guest mutation requires the explicit experimental boot profile. */
+-static void hv_write_guest_insn(u64 pa, u32 insn)
++static void hv_publish_guest_insn(u64 pa, u32 insn)
+ {
+-    if (!hv_windows_guest_compat_enabled())
+-        return;
+-
+     write32(pa, insn);
+     sysop("dsb ish");
+     dc_civac(pa);
+@@ -500,6 +500,421 @@ static void hv_write_guest_insn(u64 pa, u32 insn)
+     sysop("isb");
+ }
+ 
++/* Automatic guest mutation requires the explicit experimental boot profile. */
++static void hv_write_guest_insn(u64 pa, u32 insn)
++{
++    if (hv_windows_guest_compat_enabled())
++        hv_publish_guest_insn(pa, insn);
++}
++
++#ifdef AURA_J715_MU_DXE_SMOKE
++#define J715_WBM_PMU_HVC     0x4d32
++#define J715_WBM_PMU_TRAP    (0xd4000002U | (J715_WBM_PMU_HVC << 5))
++#define J715_WBM_IMAGE_SIZE  0x341000
++#define J715_WBM_PE_STAMP    0x7786e42f
++#define J715_WBM_SYNC_RVA    0x3da00
++#define J715_WBM_SYNC_FIRST  0xd5384021U /* MRS X1, ELR_EL1 */
++#define J715_WINLOAD_SIZE    0x34d000
++#define J715_WINLOAD_STAMP   0x6bf1fa02
++#define J715_WINLOAD_SYNC    0x1a00
++#define J715_FGT_VBAR_EL1    BIT(38)
++#define J715_KERNEL_SIZE    0x124a000ULL
++#define J715_KERNEL_STAMP   0x409ce488U
++#define J715_KERNEL_VBAR    0x636800ULL
++#define J715_KERNEL_PMCCNTR 0x500afcULL
++
++struct j715_pmu_image {
++    u64 size;
++    u32 stamp, sync_rva;
++    u64 base, emulated, first_pc;
++    u32 first_insn;
++};
++
++static struct j715_pmu_image j715_wbm = {
++    .size = J715_WBM_IMAGE_SIZE, .stamp = J715_WBM_PE_STAMP, .sync_rva = J715_WBM_SYNC_RVA,
++};
++static struct j715_pmu_image j715_winload = {
++    .size = J715_WINLOAD_SIZE, .stamp = J715_WINLOAD_STAMP, .sync_rva = J715_WINLOAD_SYNC,
++};
++static bool j715_vbar_trap;
++static u64 j715_saved_hfgwtr;
++static u64 j715_vbar_writes;
++static u64 j715_kernel_base, j715_kernel_vbar, j715_kernel_emulated, j715_kernel_el0_emulated,
++    j715_kernel_el0_unhandled, j715_kernel_el0_unhandled_pc, j715_kernel_replayed;
++static u32 j715_kernel_el0_unhandled_insn;
++static bool j715_kernel_el0_unhandled_valid;
++static u64 j715_kernel_elr, j715_kernel_esr, j715_kernel_far, j715_kernel_spsr;
++static u64 j715_kernel_sctlr, j715_kernel_tcr, j715_kernel_ttbr1, j715_kernel_mair;
++static u64 j715_kernel_pte[4];
++static u32 j715_kernel_pte_levels;
++static u32 j715_kernel_fault_opcode;
++static bool j715_kernel_fault_opcode_valid;
++static bool j715_kernel_fault_ready;
++#define J715_KERNEL_HIST_MAX 16
++static struct {
++    u64 esr;
++    u64 pc;
++    u64 last_far;
++    u32 opcode;
++    u32 count;
++} j715_kernel_hist[J715_KERNEL_HIST_MAX];
++static u32 j715_kernel_hist_used;
++static u32 j715_kernel_hist_overflow;
++static spinlock_t j715_kernel_hist_lock = SPINLOCK_INIT;
++static const u32 j715_kernel_vector_first[] = {0xd5384112U, 0x1400049fU, 0xd10dc3ffU};
++
++static void j715_walk_el1_pt(u64 ttbr1, u64 va, u64 out[4], u32 *levels)
++{
++    *levels = 0;
++    for (int i = 0; i < 4; i++)
++        out[i] = 0;
++    if ((va >> 48) != 0xffff)
++        return;
++    u64 table = ttbr1 & 0x0000fffffffff000ULL;
++    for (u32 lvl = 0; lvl < 4; lvl++) {
++        u64 idx = (va >> (39 - lvl * 9)) & 0x1ff;
++        u64 pte_pa = table + idx * 8;
++        if (!hv_j715_mu_dxe_smoke_in_ram(pte_pa, 8))
++            break;
++        u64 desc = read64(pte_pa);
++        out[lvl] = desc;
++        *levels = lvl + 1;
++        if ((desc & 3) != 3)
++            break;
++        table = desc & 0x0000fffffffff000ULL;
++    }
++}
++
++static void j715_record_kernel_hist(u64 esr, u64 pc, u64 far, u32 insn)
++{
++    spin_lock(&j715_kernel_hist_lock);
++    for (u32 i = 0; i < j715_kernel_hist_used; i++) {
++        if (j715_kernel_hist[i].esr == esr && j715_kernel_hist[i].pc == pc &&
++            j715_kernel_hist[i].opcode == insn) {
++            j715_kernel_hist[i].count++;
++            j715_kernel_hist[i].last_far = far;
++            spin_unlock(&j715_kernel_hist_lock);
++            return;
++        }
++    }
++    if (j715_kernel_hist_used < J715_KERNEL_HIST_MAX) {
++        u32 idx = j715_kernel_hist_used++;
++        j715_kernel_hist[idx].esr = esr;
++        j715_kernel_hist[idx].pc = pc;
++        j715_kernel_hist[idx].last_far = far;
++        j715_kernel_hist[idx].opcode = insn;
++        j715_kernel_hist[idx].count = 1;
++    } else {
++        j715_kernel_hist_overflow++;
++    }
++    spin_unlock(&j715_kernel_hist_lock);
++}
++
++static bool j715_install_pmu_vector(struct j715_pmu_image *image, u64 base)
++{
++    if ((base & 0xfff) || !hv_j715_mu_dxe_smoke_in_ram(base, image->size))
++        return false;
++    u64 vector = base + image->sync_rva;
++    if (hv_absent_pmu_translate(base, false, 4) != base ||
++        hv_absent_pmu_translate(vector, false, 4) != vector || read16(base) != 0x5a4d)
++        return false;
++    if (image->base == base && read32(vector) == J715_WBM_PMU_TRAP)
++        return true;
++    u32 pe_offset = read32(base + 0x3c);
++    if (pe_offset < 0x40 || pe_offset > 0xf00 || (pe_offset & 3))
++        return false;
++    u64 pe = base + pe_offset;
++    if (read32(pe) != 0x4550 || read16(pe + 4) != 0xaa64 ||
++        read32(pe + 8) != image->stamp || read32(pe + 0x50) != image->size ||
++        read32(vector) != J715_WBM_SYNC_FIRST || read32(vector + 4) != 0xd5384002U ||
++        read32(vector + 8) != 0xd5385203U || read32(vector + 12) != 0x14000000)
++        return false;
++
++    /* Intercept before the Windows prologue overwrites X1-X3. */
++    hv_publish_guest_insn(vector, J715_WBM_PMU_TRAP);
++    if (read32(vector) != J715_WBM_PMU_TRAP)
++        return false;
++    image->base = base;
++    return true;
++}
++
++bool hv_j715_wbm_install_pmu_vector(u64 base, u64 size)
++{
++    if (!hv_j715_mu_dxe_smoke_active() || cpu_features->apple_sysregs_unlocked ||
++        size != j715_wbm.size || (j715_wbm.base && j715_wbm.base != base) ||
++        !j715_install_pmu_vector(&j715_wbm, base))
++        return false;
++    if (!j715_vbar_trap && !j715_winload.base && hv_j715_mu_dxe_smoke_winpe_active() &&
++        smp_id() == boot_cpu_idx &&
++        FIELD_GET(ID_AA64MMFR0_FGT, mrs(SYS_ID_AA64MMFR0_EL1))) {
++        /* Boot Manager loads winload itself. Trap its vector write before its first UNDEF. */
++        j715_saved_hfgwtr = mrs(SYS_HFGWTR_EL2);
++        msr(SYS_HFGWTR_EL2, j715_saved_hfgwtr | J715_FGT_VBAR_EL1);
++        sysop("isb");
++        j715_vbar_trap = true;
++    }
++    return true;
++}
++
++static u64 j715_kernel_pa(u64 va, size_t size)
++{
++    if (size > 0x1000 - (va & 0xfff))
++        return 0;
++    u64 pa = hv_translate_el(va, false, false, 1, NULL);
++    return hv_j715_mu_dxe_smoke_in_ram(pa, size) ? pa : 0;
++}
++
++static void j715_try_kernel_vectors(u64 vbar)
++{
++    if ((vbar >> 48) != 0xffff || j715_kernel_vbar || !j715_winload.base)
++        return;
++    u64 base = vbar - J715_KERNEL_VBAR;
++    if ((base & 0x1fffff) || base > UINT64_MAX - J715_KERNEL_SIZE)
++        return;
++    u64 dos = j715_kernel_pa(base, 0x1000);
++    if (!dos || read16(dos) != 0x5a4d)
++        return;
++    u32 pe_offset = read32(dos + 0x3c);
++    if (pe_offset < 0x40 || pe_offset > 0xf00 || (pe_offset & 3))
++        return;
++    u64 pe = dos + pe_offset;
++    if (read32(pe) != 0x4550 || read16(pe + 4) != 0xaa64 ||
++        read32(pe + 8) != J715_KERNEL_STAMP || read32(pe + 0x50) != J715_KERNEL_SIZE)
++        return;
++
++    u64 site = j715_kernel_pa(base + J715_KERNEL_PMCCNTR, 4);
++    u64 sp0 = j715_kernel_pa(vbar, 8);
++    u64 spx = j715_kernel_pa(vbar + HV_VECTOR_SYNC_CURRENT_SPX, 4);
++    u64 el0 = j715_kernel_pa(vbar + HV_VECTOR_SYNC_LOWER_A64, 4);
++    if (!site || !sp0 || !spx || read32(site) != 0xd53b9d08U ||
++        read32(sp0) != j715_kernel_vector_first[0] || read32(sp0 + 4) != 0x927cee5fU ||
++        read32(spx) != j715_kernel_vector_first[1])
++        return;
++    j715_kernel_base = base;
++    __atomic_store_n(&j715_kernel_vbar, vbar, __ATOMIC_RELEASE);
++    hv_publish_guest_insn(sp0, J715_WBM_PMU_TRAP);
++    hv_publish_guest_insn(spx, J715_WBM_PMU_TRAP);
++    if (el0 && read32(el0) == j715_kernel_vector_first[2])
++        hv_publish_guest_insn(el0, J715_WBM_PMU_TRAP);
++}
++
++bool hv_j715_winload_vbar_write(u64 value)
++{
++    if (!j715_vbar_trap || !hv_j715_mu_dxe_smoke_winpe_active() || smp_id() != boot_cpu_idx)
++        return false;
++    j715_vbar_writes++;
++    const u64 vector_base_rva = J715_WINLOAD_SYNC - HV_VECTOR_SYNC_CURRENT_SPX;
++    if ((value >> 48) == 0xffff)
++        j715_try_kernel_vectors(value);
++    else if (value >= vector_base_rva && !j715_winload.base)
++        j715_install_pmu_vector(&j715_winload, value - vector_base_rva);
++    msr(VBAR_EL12, value);
++    sysop("isb");
++    return true;
++}
++
++void hv_j715_winload_restore_vbar_trap(void)
++{
++    if (!j715_vbar_trap)
++        return;
++    msr(SYS_HFGWTR_EL2, j715_saved_hfgwtr);
++    sysop("isb");
++    j715_vbar_trap = false;
++}
++
++static bool hv_j715_handle_kernel_pmu(struct exc_info *ctx)
++{
++    const u64 vbar = __atomic_load_n(&j715_kernel_vbar, __ATOMIC_ACQUIRE);
++    if (!vbar)
++        return false;
++    /*
++     * Windows switches VBAR_EL1 to frontend mitigation tables such as
++     * KiArm64ExceptionBhbSbVectors (nt+0x630800), whose entries branch directly
++     * into KiArm64ExceptionVectors (j715_kernel_vbar = nt+0x636800) where our
++     * HVC #J715_WBM_PMU_HVC sits.  Match ctx->elr directly against
++     * j715_kernel_vbar (NOT mrs(VBAR_EL12)) so every frontend vector table
++     * works identically.
++     */
++    const u64 slot = ctx->elr - vbar - sizeof(u32);
++    if (slot != HV_VECTOR_SYNC_CURRENT_SP0 && slot != HV_VECTOR_SYNC_CURRENT_SPX &&
++        slot != HV_VECTOR_SYNC_LOWER_A64)
++        return false;
++    const u64 esr = mrs(ESR_EL12);
++    if (slot == HV_VECTOR_SYNC_LOWER_A64) {
++        if (esr == 0x02000000) {
++            const u64 pc = mrs(ELR_EL12);
++            const u64 pstate = mrs(SPSR_EL12);
++            u64 pa = (!(pc & 3) && (pc >> 48) == 0) ? hv_translate_el(pc, false, false, 0, NULL) : 0;
++            if (pa && hv_j715_mu_dxe_smoke_in_ram(pa, 4) && (pstate & SPSR_M) == SPSR_M_EL0) {
++                u32 insn = read32(pa);
++                u32 rt = insn & 31;
++                u64 output = 0;
++                if ((insn & 0xffe00000U) == 0xd5200000U &&
++                    hv_t8142_sysreg_assist_impl(insn, rt < 31 ? ctx->regs[rt] : 0, &output, false,
++                                                true)) {
++                    if (rt < 31)
++                        ctx->regs[rt] = output;
++                    ctx->elr = pc + sizeof(u32);
++                    ctx->spsr = pstate;
++                    __atomic_fetch_add(&j715_kernel_el0_emulated, 1, __ATOMIC_RELAXED);
++                    return true;
++                }
++                if (__atomic_fetch_add(&j715_kernel_el0_unhandled, 1, __ATOMIC_RELAXED) == 0) {
++                    j715_kernel_el0_unhandled_pc = pc;
++                    j715_kernel_el0_unhandled_insn = insn;
++                    j715_kernel_el0_unhandled_valid = true;
++                }
++            } else if (__atomic_fetch_add(&j715_kernel_el0_unhandled, 1, __ATOMIC_RELAXED) == 0) {
++                j715_kernel_el0_unhandled_pc = pc;
++                j715_kernel_el0_unhandled_insn = 0;
++                j715_kernel_el0_unhandled_valid = false;
++            }
++        }
++        /* Fast pass-through for EL0 syscalls (SVC) and user page faults: replay sub sp, sp, #0x370. */
++        ctx->sp[1] -= 0x370;
++        return true;
++    }
++    const u64 pc = mrs(ELR_EL12);
++    const u64 pstate = mrs(SPSR_EL12);
++    u64 pa = (pc & 3) ? 0 : j715_kernel_pa(pc, 4);
++    u32 insn = pa ? read32(pa) : 0;
++    if (esr == 0x02000000 && pa && (pc >> 48) == 0xffff &&
++        ((pstate & SPSR_M) == SPSR_M_EL1H || (pstate & SPSR_M) == SPSR_M_EL1T)) {
++        u32 rt = insn & 31;
++        u64 output = 0;
++        if (hv_t8142_sysreg_assist_impl(insn, rt < 31 ? ctx->regs[rt] : 0, &output, false, true)) {
++            if ((insn & 0xffe00000U) == 0xd5200000U && rt < 31)
++                ctx->regs[rt] = output;
++            ctx->elr = pc + sizeof(u32);
++            ctx->spsr = pstate;
++            __atomic_fetch_add(&j715_kernel_emulated, 1, __ATOMIC_RELAXED);
++            return true;
++        }
++    }
++
++    const u64 far = mrs(FAR_EL12);
++    j715_record_kernel_hist(esr, pc, far, insn);
++    if (__atomic_fetch_add(&j715_kernel_replayed, 1, __ATOMIC_RELAXED) == 0) {
++        j715_kernel_elr = pc;
++        j715_kernel_esr = esr;
++        j715_kernel_far = far;
++        j715_kernel_spsr = pstate;
++        j715_kernel_fault_opcode = insn;
++        j715_kernel_fault_opcode_valid = pa != 0;
++        j715_kernel_sctlr = mrs(SCTLR_EL12);
++        j715_kernel_tcr = mrs(TCR_EL12);
++        j715_kernel_ttbr1 = mrs(TTBR1_EL12);
++        j715_kernel_mair = mrs(MAIR_EL12);
++        j715_walk_el1_pt(j715_kernel_ttbr1, far, j715_kernel_pte, &j715_kernel_pte_levels);
++        __atomic_store_n(&j715_kernel_fault_ready, true, __ATOMIC_RELEASE);
++    }
++    return hv_replay_vector_insn(ctx, vbar + slot, j715_kernel_vector_first[slot != 0], true);
++}
++
++bool hv_j715_kernel_fault_captured(void)
++{
++    return __atomic_load_n(&j715_kernel_fault_ready, __ATOMIC_ACQUIRE);
++}
++
++void hv_j715_kernel_pmu_counts(u64 *emulated, u64 *forwarded)
++{
++    *emulated = __atomic_load_n(&j715_kernel_emulated, __ATOMIC_RELAXED);
++    *forwarded = __atomic_load_n(&j715_kernel_replayed, __ATOMIC_RELAXED);
++}
++
++static bool hv_j715_handle_wbm_pmu(struct exc_info *ctx)
++{
++    if (!hv_j715_mu_dxe_smoke_active() || (ctx->esr & 0xffff) != J715_WBM_PMU_HVC)
++        return false;
++    if (hv_j715_handle_kernel_pmu(ctx))
++        return true;
++    struct j715_pmu_image *image = &j715_wbm;
++    if (j715_winload.base && ctx->elr == j715_winload.base + j715_winload.sync_rva + sizeof(u32))
++        image = &j715_winload;
++    u64 vector = image->base + image->sync_rva;
++    if (!image->base || ctx->elr != vector + sizeof(u32) ||
++        mrs(VBAR_EL12) != vector - HV_VECTOR_SYNC_CURRENT_SPX)
++        return false;
++
++    u64 pc = mrs(ELR_EL12);
++    u64 pstate = mrs(SPSR_EL12);
++    if ((pstate & SPSR_M) == SPSR_M_EL1H)
++        hv_j715_mu_dxe_smoke_sample(pc, ctx->regs[30]);
++    if (mrs(ESR_EL12) == 0x02000000 && (pstate & SPSR_M) == SPSR_M_EL1H &&
++        !(pc & 3) && pc >= image->base && pc - image->base < image->size) {
++        u64 pa = hv_absent_pmu_translate(pc, false, sizeof(u32));
++        if (pa >= image->base && pa - image->base < image->size) {
++            u32 insn = read32(pa);
++            u32 rt = insn & 31;
++            u64 output = 0;
++            if (hv_t8142_sysreg_assist_impl(insn, rt < 31 ? ctx->regs[rt] : 0, &output, false,
++                                           true)) {
++                if ((insn & 0xffe00000U) == 0xd5200000U && rt < 31)
++                    ctx->regs[rt] = output;
++                ctx->elr = pc + sizeof(u32);
++                ctx->spsr = pstate;
++                if (image->emulated++ == 0) {
++                    image->first_pc = pc;
++                    image->first_insn = insn;
++                }
++                return true;
++            }
++        }
++    }
++
++    return hv_replay_vector_insn(ctx, vector, J715_WBM_SYNC_FIRST, true);
++}
++
++void hv_j715_wbm_print_pmu(void)
++{
++    printf("\nJ715 WBM PMU: armed=%d emulated=%lu first-pc=0x%lx opcode=0x%08x\n",
++           j715_wbm.base != 0, j715_wbm.emulated, j715_wbm.first_pc, j715_wbm.first_insn);
++    printf("J715 Winload PMU: vbar-writes=%lu armed=%d emulated=%lu first-pc=0x%lx opcode=0x%08x\n",
++           j715_vbar_writes, j715_winload.base != 0, j715_winload.emulated, j715_winload.first_pc,
++           j715_winload.first_insn);
++    printf("J715 Kernel PMU: armed=%d emulated=%lu el0=%lu el0-unhandled=%lu forwarded=%lu\n",
++           j715_kernel_vbar != 0, j715_kernel_emulated, j715_kernel_el0_emulated,
++           j715_kernel_el0_unhandled, j715_kernel_replayed);
++    if (j715_kernel_el0_unhandled)
++        printf("J715 EL0 first unhandled UNDEF: PC=0x%lx op=0x%08x valid=%d\n",
++               j715_kernel_el0_unhandled_pc, j715_kernel_el0_unhandled_insn,
++               j715_kernel_el0_unhandled_valid);
++    if (j715_kernel_replayed) {
++        printf("J715 Kernel first exception: ELR=0x%lx ESR=0x%lx FAR=0x%lx\n",
++               j715_kernel_elr, j715_kernel_esr, j715_kernel_far);
++        printf("J715 Kernel first exception: SPSR=0x%lx opcode=0x%08x valid=%d\n",
++               j715_kernel_spsr, j715_kernel_fault_opcode, j715_kernel_fault_opcode_valid);
++        printf("J715 Kernel MMU: SCTLR=0x%lx TCR=0x%lx TTBR1=0x%lx MAIR=0x%lx\n",
++               j715_kernel_sctlr, j715_kernel_tcr, j715_kernel_ttbr1, j715_kernel_mair);
++        printf("J715 Kernel PTE (%u): L0=0x%lx L1=0x%lx L2=0x%lx L3=0x%lx\n",
++               j715_kernel_pte_levels, j715_kernel_pte[0], j715_kernel_pte[1], j715_kernel_pte[2],
++               j715_kernel_pte[3]);
++        u32 used = j715_kernel_hist_used;
++        printf("J715 Kernel exc hist (%u distinct, %u overflow):\n", used,
++               j715_kernel_hist_overflow);
++        u32 order[J715_KERNEL_HIST_MAX];
++        for (u32 i = 0; i < used; i++)
++            order[i] = i;
++        for (u32 i = 0; i < used; i++) {
++            for (u32 j = i + 1; j < used; j++) {
++                if (j715_kernel_hist[order[j]].count > j715_kernel_hist[order[i]].count) {
++                    u32 tmp = order[i];
++                    order[i] = order[j];
++                    order[j] = tmp;
++                }
++            }
++        }
++        u32 show = used < 8 ? used : 8;
++        for (u32 i = 0; i < show; i++) {
++            u32 k = order[i];
++            printf("  n=%u ESR=0x%lx PC=0x%lx op=0x%08x far=0x%lx\n", j715_kernel_hist[k].count,
++                   j715_kernel_hist[k].esr, j715_kernel_hist[k].pc, j715_kernel_hist[k].opcode,
++                   j715_kernel_hist[k].last_far);
++        }
++    }
++}
++#endif
++
+ static bool hv_patch_t8142_undef_vector(u64 slot)
+ {
+     if (!hv_windows_guest_compat_enabled())
+@@ -1353,6 +1768,10 @@ static u64 el1_sync_emul;
+  */
+ bool hv_handle_t8142_undef_trampoline(struct exc_info *ctx)
+ {
++#ifdef AURA_J715_MU_DXE_SMOKE
++    if (hv_j715_handle_wbm_pmu(ctx))
++        return true;
++#endif
+     if (!hv_windows_guest_compat_enabled())
+         return false;
+ 
+diff --git a/src/hv/windows/hv_j715_mu_dxe_smoke.c b/src/hv/windows/hv_j715_mu_dxe_smoke.c
+new file mode 100644
+index 00000000..cbba04d9
+--- /dev/null
++++ b/src/hv/windows/hv_j715_mu_dxe_smoke.c
+@@ -0,0 +1,1666 @@
++/* SPDX-License-Identifier: MIT */
++/*
++ * J715 (MacBook Air 15" M4, T8132) Mu DXE + UEFI console smoke.
++ *
++ * Successor of the hardware-tested PrePi smoke (hv_j715_mu_smoke.c). The
++ * embedded firmware is the J715_DXE_SMOKE Mu profile: PrePi validates the same
++ * Aura handoff, then continues through HOBs, MMU and the DXE core into a
++ * reduced driver set (native AIC, timer, SimpleFb, console stack, BDS). Its
++ * J715DxeSmokeDxe driver prints on the panel through GraphicsConsole, measures
++ * timer interrupts, writes a record and powers the guest off through PSCI.
++ *
++ * Legacy guest layout (one 1 GiB RAM window):
++ *   0x10140000000  Mu FD (30 MiB reservation), PrePi runs in place
++ *   +0x1e00000     source boot_args (x0), then the source ADT copy
++ *   0x10144000000  Mu's boot_args copy, 0x10144004000 Mu's ADT copy
++ *   0x10144002000  J715DxeSmokeDxe record (inside the reserved boot_args page)
++ * The WinPE payload uses a 3 GiB window at the same base. It places the FD at
++ * +128 MiB, with NTASIRDK at the end of the FD reservation and boot_args/ADT at +112 MiB.
++ * MMIO below DRAM is mapped through as for every standalone Mu boot; UART0 is
++ * hooked so Mu's serial log is captured and shown if the smoke fails.
++ *
++ * Recovery: a 90 s hardware watchdog stays armed for the whole run, the EL2
++ * tick ends the guest after 60 s, and every outcome reboots to macOS.
++ */
++#ifndef J715_MU_DXE_SMOKE_HOST_TEST
++#include "hv_j715_mu_dxe_smoke.h"
++#include "adt.h"
++#include "chainload.h"
++#include "fb.h"
++#include "heapblock.h"
++#include "hv.h"
++#include "hv_ahci.h"
++#include "iodev.h"
++#include "malloc.h"
++#include "mcc.h"
++#include "memory.h"
++#include "mtp_handoff.h"
++#include "nvme.h"
++#include "pmgr.h"
++#include "smp.h"
++#include "soc.h"
++#include "spmi.h"
++#include "string.h"
++#include "tps6598x.h"
++#include "utils.h"
++#include "wdt.h"
++#include "windows_gpu_fw.h"
++#include "xnuboot.h"
++
++#include "tinf/tinf.h"
++
++#include "../hv.h"
++
++extern void aura_sha256(const void *data, size_t size, u8 digest[32]);
++#define DXE_PHYS_PTR(pa) ((void *)(uintptr_t)(pa))
++#define DXE_PAYLOAD_PA() ((u64)(uintptr_t)_payload_start)
++#define DXE_BASE_PA()    ((u64)(uintptr_t)_base)
++#define DXE_NOW()        mrs(CNTPCT_EL0)
++#define DXE_FREQ()       mrs(CNTFRQ_EL0)
++#endif
++
++#define DXE_WATCHDOG_SECONDS 90
++#define DXE_DEADLINE_SECONDS 60
++/*
++ * WinPE runs end at 40 s so that the worst case still shows its report before the
++ * 90 s hardware reset: 40 s guest + up to 8 s draining CPUs (hv_join_cpus()) + a few
++ * seconds of staging.  The report itself re-arms the watchdog for its display time.
++ */
++#ifdef J715_MU_DXE_SMOKE_HOST_TEST
++#define DXE_WINPE_DEADLINE_SECONDS 55
++#else
++#define DXE_WINPE_DEADLINE_SECONDS 120
++#endif
++#define DXE_RESULT_MS        10000
++#define WINPE_RESULT_MS      20000
++#define DXE_DRAM_BASE        0x10000000000ULL
++#define DXE_PAGE             0x4000ULL
++#define DXE_FD_RESERVATION   0x1e00000ULL
++#define DXE_ADT_MAX          0x200000ULL
++#define DXE_GUEST_BASE       0x10140000000ULL
++#define DXE_GUEST_SIZE       0x40000000ULL
++#define DXE_SRC_BA           (DXE_GUEST_BASE + DXE_FD_RESERVATION)
++#define DXE_WINPE_GUEST_SIZE  0xc0000000ULL
++#define DXE_WINPE_FD_PA       (DXE_GUEST_BASE + 0x08000000)
++#define DXE_WINPE_SRC_BA      (DXE_GUEST_BASE + 0x07000000)
++#define DXE_DEST_BA          0x10144000000ULL
++#define DXE_DEST_BYTES       (DXE_PAGE + DXE_ADT_MAX)
++#define DXE_RECORD_PA        (DXE_DEST_BA + 0x2000)
++#define DXE_ALLOC_TRACE_PA   (DXE_DEST_BA + 0x2400)
++#define DXE_ALLOC_TRACE_MAGIC 0x31434c413531374aULL /* "J715ALC1" */
++#define DXE_ALLOC_TRACE_COUNT 8
++#define DXE_PT_SLACK         0x1000000ULL
++#define DXE_MMIO_BASE        0x4000ULL
++#define DXE_GENERIC_DRAM_MIN 0x100000000ULL /* a carveout this large is the DRAM region itself */
++#define DXE_PAYLOAD_MAGIC    0x3144554d3531374aULL /* "J715MUD1" */
++#define DXE_WINPE_MAGIC      0x3244554d3531374aULL /* "J715MUD2" */
++#define DXE_RDK_HEADER_SIZE  4096
++#define DXE_RDK_MAX_IMAGE    0x40000000ULL
++#define DXE_RECORD_MAGIC     0x314558443531374aULL /* "J715DXE1", J715DxeSmokeDxe.c */
++#define DXE_PREPI_REJECT     0x7fULL
++#define DXE_STAGE_PASS       0x5aULL
++#define DXE_STAGE_TIMER      0x40ULL
++#define DXE_STAGE_APP_ENTRY  0x50ULL
++#define DXE_BDS_MAGIC        0x315344423531374aULL /* "J715BDS1", J715BdsSmokeApp.c */
++#define DXE_RDK_MAGIC        0x314b44523531374aULL /* "J715RDK1", J715RamDiskBootApp */
++#define DXE_PROFILE_RAMDISK  (1u << 1)             /* J715SmokeRecord.h J715_PROFILE_RAMDISK */
++#define DXE_PROFILE_EBS      (1u << 2)             /* J715_PROFILE_EBS */
++#define DXE_EBS_MAGIC        0x315342453531374aULL /* "J715EBS1", J715EbsSmokeApp */
++#define DXE_PROFILE_WBM      (1u << 3)             /* J715_PROFILE_WBM */
++#define DXE_WBM_MAGIC        0x314d42573531374aULL /* "J715WBM1", J715DxeSmokeDxe observer */
++#define DXE_WBM_TEXT         64
++#define DXE_UART_RING        16384
++#define DXE_UART_TAIL        1500
++#define WINLOAD_IMAGE_SIZE   0x34d000ULL
++#define WINLOAD_ENTRY_RVA    0x5fc0ULL
++#define WINLOAD_PE_TIMESTAMP 0x6bf1fa02U
++#define WINLOAD_CODE_END     0x2a8000ULL
++#define WINLOAD_VECTOR_BASE  0x1800ULL
++#define WINLOAD_SYNC_LOOP    0x1a0cULL
++#define NT_KERNEL_ALIGNMENT  0x200000ULL
++#define NT_KERNEL_SIZE       0x124a000ULL
++#define NT_KERNEL_STAMP      0x409ce488U
++#define NT_KERNEL_ENTRY      0xaa2b90U
++#define NT_KERNEL_CODE_RVA   0x2013c0ULL
++#define NT_KERNEL_BUGCHECK_RVA     0xdbbf40ULL
++#define NT_EPROCESS_PID_OFF        0x1c0ULL
++#define NT_EPROCESS_IMAGE_NAME_OFF 0x328ULL
++#define NT_EPROCESS_EXIT_STAT_OFF  0x614ULL
++
++struct j715_dxe_payload_hdr {
++    u64 magic;
++    u32 raw_size;
++    u32 gz_size;
++    u64 checkpoint_offset;
++    u8 raw_sha256[32];
++};
++
++/* Written by J715DxeSmokeDxe; layout shared with that driver. */
++struct j715_dxe_record {
++    u64 magic;
++    u64 stage;
++    u64 timer_ticks;
++    u64 gop_base;
++    u32 width;
++    u32 height;
++    u32 columns;
++    u32 rows;
++    /* BDS smoke extension (Mu Include/J715SmokeRecord.h), written by J715BdsSmokeApp. */
++    u64 bds_magic;
++    u64 bds_failures;
++    u64 image_base;
++    u64 conventional_pages;
++    u32 memmap_entries;
++    u32 block_io_handles;
++    u32 fs_handles;
++    u32 acpi_tables;
++    u32 wait_event_ms;
++    u32 profile; /* J715_PROFILE_*, set by the DXE smoke driver; 0 on older images */
++    /* RAM disk smoke extension, written by \EFI\BOOT\BOOTAA64.EFI (J715RamDiskBootApp). */
++    u64 rdk_magic;
++    u64 rdk_failures;
++    u64 rdk_base;
++    u64 rdk_size;
++    u32 boot_file_size;
++    u32 marker_bytes;
++    /* ExitBootServices + runtime extension, written by J715EbsSmokeApp. */
++    u64 ebs_magic;
++    u64 ebs_failures;
++    u64 runtime_pages;
++    u64 st_gettime_boot;
++    u64 st_exit;
++    u64 st_gettime_rt;
++    u64 st_getvar_rt;
++    u64 st_svam;
++    u64 st_gettime_virt;
++    u64 rtc_stamp;
++    u32 ebs_attempts;
++    u32 runtime_descriptors;
++    u32 post_ebs_ms;
++    u32 reset_via;
++    /* Windows Boot Manager observer, written by J715DxeSmokeDxe (offset 240). */
++    u64 wbm_magic;
++    u32 heartbeat;
++    u32 loaded_images;
++    u64 boot_image_base;
++    u64 boot_image_size;
++    u32 boot_image_stamp;
++    u32 boot_image_machine;
++    u32 boot_image_loads;
++    u32 images_after_boot;
++    u32 text_writes;
++    u32 ebs_signaled;
++    u32 gop_set_modes;
++    u32 heartbeat_at_boot;
++    char last_text[DXE_WBM_TEXT];
++} PACKED;
++
++struct j715_allocate_pages_call {
++    u64 caller, requested, allocated, pages, status;
++    u32 type, memory_type;
++};
++
++struct j715_allocate_pages_trace {
++    u64 magic, dxe_base, dxe_size;
++    u32 calls, exact_failures;
++    struct j715_allocate_pages_call recent[DXE_ALLOC_TRACE_COUNT];
++    struct j715_allocate_pages_call failed_exact[DXE_ALLOC_TRACE_COUNT];
++};
++
++_Static_assert(sizeof(struct j715_allocate_pages_call) == 48, "J715 AllocatePages call layout");
++_Static_assert(sizeof(struct j715_allocate_pages_trace) == 800, "J715 AllocatePages trace layout");
++
++static volatile bool dxe_active;
++static volatile bool dxe_deadline_hit;
++static volatile u64 dxe_start;
++static volatile u64 dxe_checkpoint_pa;
++static u64 dxe_guest_size = DXE_GUEST_SIZE;
++static bool dxe_probe_winload;
++static u64 dxe_last_guest_pc;
++static u64 dxe_last_probe_page;
++static u64 dxe_winload_pc;
++static u64 dxe_winload_base;
++static struct {
++    bool seen, opcode_valid;
++    u64 elr, esr, far, spsr;
++    u32 opcode;
++} dxe_winload_fault;
++static struct {
++    u64 base, first_pc, pc, lr, vbar, elr, esr, far, spsr;
++    u32 instruction, fault_instruction;
++    bool fault_instruction_valid;
++} dxe_kernel_sample;
++static struct {
++    bool seen, insn_valid, l2c_valid;
++    u32 reason, type, insn;
++    int cpu;
++    u64 elr, elr_phys, esr, far, far_phys, ipa, afsr1, spsr, x[4];
++    u64 el1_vbar, el1_esr, el1_elr, el1_far;
++    u64 l2c_sts, l2c_adr, l2c_inf;
++} dxe_proxy_trap;
++static struct {
++    bool valid, has_eproc;
++    u64 data[5];
++    u64 pid;
++    u32 exit_status;
++    char proc[32];
++    u64 stack[8];
++    u32 stack_len;
++} dxe_bugcheck;
++static u64 dxe_uart_base;
++static char dxe_uart_ring[DXE_UART_RING];
++static u32 dxe_uart_total;
++static const char dxe_sync_exception[] = "Synchronous Exception at ";
++static size_t dxe_exception_match;
++static bool dxe_sync_exception_seen;
++
++bool hv_j715_mu_dxe_smoke_active(void)
++{
++    return dxe_active;
++}
++
++bool hv_j715_mu_dxe_smoke_winpe_active(void)
++{
++    return dxe_active && dxe_probe_winload;
++}
++
++bool hv_j715_mu_dxe_smoke_in_ram(u64 base, u64 size)
++{
++    return base >= DXE_GUEST_BASE && size <= dxe_guest_size &&
++           base - DXE_GUEST_BASE <= dxe_guest_size - size;
++}
++
++static unsigned dxe_deadline_seconds(void)
++{
++    return dxe_probe_winload ? DXE_WINPE_DEADLINE_SECONDS : DXE_DEADLINE_SECONDS;
++}
++
++static u64 appended_disk_size(const u8 *disk, u64 available)
++{
++    u32 version, header_size;
++    u64 image_size;
++
++    if (available < DXE_RDK_HEADER_SIZE || memcmp(disk, "NTASIRDK", 8) != 0)
++        return 0;
++    memcpy(&version, disk + 8, sizeof(version));
++    memcpy(&header_size, disk + 12, sizeof(header_size));
++    memcpy(&image_size, disk + 16, sizeof(image_size));
++    if (version != 2 || header_size != DXE_RDK_HEADER_SIZE || !image_size ||
++        (image_size & 511) || image_size > DXE_RDK_MAX_IMAGE ||
++        image_size > available - header_size)
++        return 0;
++    return header_size + image_size;
++}
++
++#ifndef J715_MU_DXE_SMOKE_HOST_TEST
++static bool gpt_name_is_j715winpe(const u8 *utf16)
++{
++    static const char want[] = "J715WINPE";
++    for (size_t i = 0; i < sizeof(want) - 1; i++) {
++        if (utf16[i * 2] != (u8)want[i] || utf16[i * 2 + 1] != 0)
++            return false;
++    }
++    return utf16[(sizeof(want) - 1) * 2] == 0 && utf16[(sizeof(want) - 1) * 2 + 1] == 0;
++}
++
++/* Parse any nvme.sart= variable appended by Stage-1 chainload_image(). */
++static void j715_adopt_chained_sart(const u8 *start, const u8 *end)
++{
++    static const char prefix[] = "nvme.sart=";
++    const size_t plen = sizeof(prefix) - 1;
++    if (!start || end <= start || (size_t)(end - start) < plen + 2)
++        return;
++    for (const u8 *p = start; p + plen < end; p++) {
++        if (memcmp(p, prefix, plen) == 0) {
++            const u8 *q = p + plen;
++            while (q < end && *q && *q != '\n' && *q != '\r')
++                q++;
++            size_t vlen = (size_t)(q - (p + plen));
++            if (vlen > 0 && vlen < 512) {
++                char buf[512];
++                memcpy(buf, p + plen, vlen);
++                buf[vlen] = 0;
++                if (nvme_set_sart_var(buf))
++                    printf("J715 NVMe: adopted Stage-1 nvme.sart handoff\n");
++                return;
++            }
++        }
++    }
++}
++
++#define J715_STG2_OFFSET_BLKS 524288ULL /* +2.0 GiB inside the 2.38 GiB J715WINPE partition */
++#define J715_STG2_MAX_BYTES   (32ULL << 20)
++
++static void dxe_finish(const char *result, bool show_log) __attribute__((noreturn));
++
++bool hv_j715_try_chainload_stage2(void)
++{
++    u64 payload_pa = DXE_PAYLOAD_PA();
++    u64 kdata_top = cur_boot_args.top_of_kernel_data;
++    if (kdata_top >= payload_pa + sizeof(struct j715_dxe_payload_hdr)) {
++        struct j715_dxe_payload_hdr hdr;
++        memcpy(&hdr, DXE_PHYS_PTR(payload_pa), sizeof(hdr));
++        if (hdr.magic == DXE_PAYLOAD_MAGIC || hdr.magic == DXE_WINPE_MAGIC)
++            return false; /* Already Stage-2 or embedded image. */
++    }
++
++    fb_set_active(true);
++    printf("\nJ715 STAGE-1 CHAINLOADER: loading Stage-2 from NVMe...\n");
++    wdt_arm_seconds(45);
++
++    const u32 nsid = 1;
++    const u32 blk = 4096;
++    u8 *sec = memalign(blk, blk);
++    u8 *hdr = memalign(blk, blk);
++    u8 *bounce = memalign(blk, (size_t)NVME_MAX_READ_BLOCKS * blk);
++    if (!sec || !hdr || !bounce) {
++        free(sec);
++        free(hdr);
++        free(bounce);
++        dxe_finish("FAIL (Stage-1 DMA alloc)", false);
++    }
++
++    if (!nvme_init()) {
++        free(sec);
++        free(hdr);
++        free(bounce);
++        dxe_finish("FAIL (Stage-1 nvme_init)", false);
++    }
++    char *sart_var = nvme_sart_var();
++
++    u64 found_first = 0, found_last = 0;
++    if (nvme_read(nsid, 1, sec) && memcmp(sec, "EFI PART", 8) == 0) {
++        u64 part_lba = 0;
++        u32 num_parts = 0, ent_size = 0;
++        memcpy(&part_lba, sec + 72, sizeof(part_lba));
++        memcpy(&num_parts, sec + 80, sizeof(num_parts));
++        memcpy(&ent_size, sec + 84, sizeof(ent_size));
++        if (ent_size >= 128 && ent_size <= blk && (blk % ent_size) == 0 && num_parts &&
++            num_parts <= 256) {
++            u32 per_blk = blk / ent_size;
++            u32 ent_blks = (num_parts + per_blk - 1) / per_blk;
++            for (u32 b = 0; b < ent_blks && !found_first; b++) {
++                if (!nvme_read(nsid, part_lba + b, sec))
++                    break;
++                for (u32 i = 0; i < per_blk && b * per_blk + i < num_parts; i++) {
++                    const u8 *e = sec + i * ent_size;
++                    u64 tlo = 0, thi = 0, first = 0, last = 0;
++                    memcpy(&tlo, e, 8);
++                    memcpy(&thi, e + 8, 8);
++                    memcpy(&first, e + 32, 8);
++                    memcpy(&last, e + 40, 8);
++                    if ((!tlo && !thi) || !first || last < first)
++                        continue;
++                    if (last - first + 1 <= J715_STG2_OFFSET_BLKS + 2)
++                        continue;
++                    if (nvme_read(nsid, first + J715_STG2_OFFSET_BLKS, hdr) &&
++                        memcmp(hdr, "J715STG2", 8) == 0) {
++                        found_first = first;
++                        found_last = last;
++                        break;
++                    }
++                }
++            }
++        }
++    }
++
++    if (!found_first) {
++        nvme_shutdown();
++        free(sec);
++        free(hdr);
++        free(bounce);
++        dxe_finish("FAIL (Stage-1: J715STG2 not found on NVMe)", false);
++    }
++
++    u32 stg2_size = 0;
++    memcpy(&stg2_size, hdr + 8, sizeof(stg2_size));
++    u64 max_avail = (found_last - (found_first + J715_STG2_OFFSET_BLKS)) * (u64)blk;
++    if (!stg2_size || stg2_size > J715_STG2_MAX_BYTES || stg2_size > max_avail) {
++        nvme_shutdown();
++        free(sec);
++        free(hdr);
++        free(bounce);
++        dxe_finish("FAIL (Stage-1: invalid J715STG2 size)", false);
++    }
++
++    u8 *stg2_buf = memalign(SZ_16K, ALIGN_UP(stg2_size, SZ_16K));
++    if (!stg2_buf) {
++        nvme_shutdown();
++        free(sec);
++        free(hdr);
++        free(bounce);
++        dxe_finish("FAIL (Stage-1: Stage-2 alloc)", false);
++    }
++
++    u64 data_lba = found_first + J715_STG2_OFFSET_BLKS + 1;
++    u64 total_blks = (stg2_size + blk - 1) / blk;
++    printf("J715 STAGE-1: reading %u KiB Stage-2 at LBA %lu...\n", stg2_size >> 10, data_lba);
++    u64 done = 0;
++    while (done < total_blks) {
++        u32 chunk = (u32)((total_blks - done > NVME_MAX_READ_BLOCKS) ? NVME_MAX_READ_BLOCKS
++                                                                     : (total_blks - done));
++        if (!nvme_read_blocks(nsid, data_lba + done, bounce, chunk)) {
++            nvme_shutdown();
++            free(stg2_buf);
++            free(sec);
++            free(hdr);
++            free(bounce);
++            dxe_finish("FAIL (Stage-1: NVMe read error)", false);
++        }
++        u64 copy_bytes = (u64)chunk * blk;
++        u64 off = done * blk;
++        if (off + copy_bytes > stg2_size)
++            copy_bytes = stg2_size - off;
++        memcpy(stg2_buf + off, bounce, copy_bytes);
++        done += chunk;
++    }
++
++    nvme_shutdown();
++    free(sec);
++    free(hdr);
++    free(bounce);
++
++    printf("J715 STAGE-1: chainloading Stage-2 (%u bytes)...\n", stg2_size);
++    char *vars[1] = {sart_var};
++    if (chainload_image(stg2_buf, stg2_size, sart_var ? vars : NULL, sart_var ? 1 : 0) < 0)
++        dxe_finish("FAIL (Stage-1: chainload_image refused)", false);
++    return true;
++}
++
++static bool load_winpe_from_nvme(u8 *dst, u64 max_bytes, u64 *out_size)
++{
++    const u32 nsid = 1;
++    const u32 blk = 4096;
++    u8 *sec = memalign(blk, blk);
++    u8 *bounce = memalign(blk, (size_t)NVME_MAX_READ_BLOCKS * blk);
++    if (!sec || !bounce) {
++        free(sec);
++        free(bounce);
++        printf("J715 NVMe: failed to allocate DMA buffers\n");
++        return false;
++    }
++
++    bool ok = false;
++    u64 t0 = DXE_NOW();
++    if (!nvme_init()) {
++        printf("J715 NVMe: nvme_init() failed\n");
++        goto out_free;
++    }
++
++    if (!nvme_read(nsid, 1, sec) || memcmp(sec, "EFI PART", 8) != 0) {
++        printf("J715 NVMe: GPT header missing at LBA 1\n");
++        goto out_shutdown;
++    }
++    u64 part_lba = 0;
++    u32 num_parts = 0, ent_size = 0;
++    memcpy(&part_lba, sec + 72, sizeof(part_lba));
++    memcpy(&num_parts, sec + 80, sizeof(num_parts));
++    memcpy(&ent_size, sec + 84, sizeof(ent_size));
++    if (ent_size < 128 || ent_size > blk || (blk % ent_size) != 0 || !num_parts || num_parts > 256) {
++        printf("J715 NVMe: unsupported GPT geometry (lba=%lu n=%u esz=%u)\n", part_lba, num_parts,
++               ent_size);
++        goto out_shutdown;
++    }
++
++    u64 found_first = 0, found_last = 0;
++    u8 *hdr = memalign(blk, blk);
++    if (!hdr)
++        goto out_shutdown;
++    u32 per_blk = blk / ent_size;
++    u32 ent_blks = (num_parts + per_blk - 1) / per_blk;
++    for (u32 b = 0; b < ent_blks && !found_first; b++) {
++        if (!nvme_read(nsid, part_lba + b, sec))
++            break;
++        for (u32 i = 0; i < per_blk && b * per_blk + i < num_parts; i++) {
++            const u8 *e = sec + i * ent_size;
++            u64 type_lo = 0, type_hi = 0, first = 0, last = 0;
++            memcpy(&type_lo, e, 8);
++            memcpy(&type_hi, e + 8, 8);
++            memcpy(&first, e + 32, 8);
++            memcpy(&last, e + 40, 8);
++            if ((!type_lo && !type_hi) || !first || last < first)
++                continue;
++            if (gpt_name_is_j715winpe(e + 56)) {
++                found_first = first;
++                found_last = last;
++                break;
++            }
++            u64 pbytes = (last - first + 1) * (u64)blk;
++            if (pbytes >= DXE_RDK_HEADER_SIZE && nvme_read(nsid, first, hdr) &&
++                appended_disk_size(hdr, pbytes < max_bytes ? pbytes : max_bytes)) {
++                found_first = first;
++                found_last = last;
++                break;
++            }
++        }
++    }
++    free(hdr);
++
++    if (!found_first) {
++        printf("J715 NVMe: no GPT partition with NTASIRDK v2 header found on disk0\n");
++        goto out_shutdown;
++    }
++
++    u64 part_bytes = (found_last - found_first + 1) * (u64)blk;
++    if (!nvme_read(nsid, found_first, sec)) {
++        printf("J715 NVMe: failed to read NTASIRDK header at LBA %lu\n", found_first);
++        goto out_shutdown;
++    }
++    u64 total_size = appended_disk_size(sec, part_bytes < max_bytes ? part_bytes : max_bytes);
++    if (!total_size) {
++        printf("J715 NVMe: J715WINPE at LBA %lu..%lu lacks valid NTASIRDK v2 header\n", found_first,
++               found_last);
++        goto out_shutdown;
++    }
++
++    u64 total_blks = (total_size + blk - 1) / blk;
++    printf("J715 NVMe: loading J715WINPE (%lu MiB, %lu blocks at LBA %lu)...\n", total_size >> 20,
++           total_blks, found_first);
++    u64 done = 0;
++    while (done < total_blks) {
++        u32 chunk = (u32)((total_blks - done > NVME_MAX_READ_BLOCKS) ? NVME_MAX_READ_BLOCKS
++                                                                     : (total_blks - done));
++        if (!nvme_read_blocks(nsid, found_first + done, bounce, chunk)) {
++            printf("J715 NVMe: read failed at LBA %lu (chunk=%u)\n", found_first + done, chunk);
++            goto out_shutdown;
++        }
++        u64 copy_bytes = (u64)chunk * blk;
++        u64 offset = done * blk;
++        if (offset + copy_bytes > total_size)
++            copy_bytes = total_size - offset;
++        memcpy(dst + offset, bounce, copy_bytes);
++        done += chunk;
++    }
++
++    dc_civac_range(dst, total_size);
++    u64 ms = (DXE_NOW() - t0) * 1000 / DXE_FREQ();
++    printf("J715 NVMe: loaded %lu MiB in %lu ms\n", total_size >> 20, ms);
++    *out_size = total_size;
++    ok = true;
++
++out_shutdown:
++    nvme_shutdown();
++out_free:
++    free(bounce);
++    free(sec);
++    return ok;
++}
++#endif
++
++static bool ranges_overlap(u64 a_base, u64 a_size, u64 b_base, u64 b_size)
++{
++    if (!a_size || !b_size)
++        return false;
++    if (a_base > UINT64_MAX - a_size || b_base > UINT64_MAX - b_size)
++        return true;
++    return a_base < b_base + b_size && b_base < a_base + a_size;
++}
++
++/*
++ * The guest window must not touch Aura, the panel, the MCC TZ carveouts, or any
++ * iBoot carveout in /chosen/carveout-memory-map. The one carveout allowed to
++ * overlap is the generic DRAM region that fully contains the window.
++ */
++static bool window_is_reserved(u64 base, u64 size, u64 fb_base, u64 fb_size, u64 *hit_base,
++                               u64 *hit_size)
++{
++    u64 aura_base = DXE_BASE_PA();
++    u64 kdata_top = cur_boot_args.top_of_kernel_data;
++
++    *hit_base = 0;
++    *hit_size = 0;
++    if (kdata_top > aura_base && ranges_overlap(base, size, aura_base, kdata_top - aura_base)) {
++        *hit_base = aura_base;
++        *hit_size = kdata_top - aura_base;
++        return true;
++    }
++    if (fb_size && ranges_overlap(base, size, fb_base, fb_size)) {
++        *hit_base = fb_base;
++        *hit_size = fb_size;
++        return true;
++    }
++    for (size_t i = 0; i < mcc_carveout_count; i++) {
++        if (ranges_overlap(base, size, mcc_carveouts[i].base, mcc_carveouts[i].size)) {
++            *hit_base = mcc_carveouts[i].base;
++            *hit_size = mcc_carveouts[i].size;
++            return true;
++        }
++    }
++
++    int node = adt_path_offset(adt, "/chosen/carveout-memory-map");
++    if (node < 0)
++        return false;
++    for (int poff = adt_first_property_offset(adt, node); poff >= 0;
++         poff = adt_next_property_offset(adt, poff)) {
++        const struct adt_property *prop = adt_get_property_by_offset(adt, poff);
++        if (!prop || prop->size != 16)
++            continue;
++        u64 cb, cs;
++        memcpy(&cb, prop->value, 8);
++        memcpy(&cs, prop->value + 8, 8);
++        if (!ranges_overlap(base, size, cb, cs))
++            continue;
++        if (cs >= DXE_GENERIC_DRAM_MIN && cb <= base && base + size <= cb + cs)
++            continue;
++        *hit_base = cb;
++        *hit_size = cs;
++        return true;
++    }
++    return false;
++}
++
++static bool handle_dxe_uart(struct exc_info *ctx, u64 addr, u64 *val, bool write, int width)
++{
++    UNUSED(ctx);
++    UNUSED(width);
++    u64 off = addr - dxe_uart_base;
++    if (!write) {
++        *val = (off == 0x10) ? 0x6 : 0; /* UTRSTAT: TXBE | TXE */
++        return true;
++    }
++    if (off == 0x20) { /* UTXH */
++        char ch = (char)(*val & 0xff);
++        dxe_uart_ring[dxe_uart_total % DXE_UART_RING] = ch;
++        dxe_uart_total++;
++        /* Mu emits this before dumping registers or writing to ConOut. */
++        if (!dxe_sync_exception_seen) {
++            if (ch == dxe_sync_exception[dxe_exception_match])
++                dxe_exception_match++;
++            else
++                dxe_exception_match = ch == dxe_sync_exception[0] ? 1 : 0;
++            dxe_sync_exception_seen = dxe_exception_match == sizeof(dxe_sync_exception) - 1;
++        }
++    }
++    return true;
++}
++
++static u64 read_guest_u64(u64 pa)
++{
++    void *ptr = DXE_PHYS_PTR(pa);
++    dc_ivac_range((void *)ALIGN_DOWN((uintptr_t)ptr, 64), 64);
++    sysop("dsb sy");
++    u64 v = 0;
++    memcpy(&v, ptr, sizeof(v));
++    return v;
++}
++
++static const u8 *dxe_code_ptr(u64 va, size_t size)
++{
++    /* Each probe stays in one guest page even when Windows is using 4 KiB pages. */
++    if (size > 0x1000 - (va & 0xfff))
++        return NULL;
++    u64 pa = (va >> 48) == 0xffff ? hv_translate_el(va, false, false, 1, NULL) :
++                                  hv_translate(va, false, false, NULL);
++    if (!hv_j715_mu_dxe_smoke_in_ram(pa, size))
++        return NULL;
++    return DXE_PHYS_PTR(pa);
++}
++
++static bool dxe_pe_matches(u64 base, u32 expected_size, u32 expected_stamp, u32 expected_entry)
++{
++    const u8 *dos = dxe_code_ptr(base, 0x1000);
++    if (!dos || memcmp(dos, "MZ", 2) != 0)
++        return false;
++    u32 pe_offset, stamp, entry, image_size;
++    memcpy(&pe_offset, dos + 0x3c, sizeof(pe_offset));
++    if (pe_offset < 0x40 || pe_offset > 0x1000 - 84)
++        return false;
++    const u8 *pe = dos + pe_offset;
++    if (memcmp(pe, "PE\0\0\x64\xaa", 6) != 0)
++        return false;
++    memcpy(&stamp, pe + 8, sizeof(stamp));
++    memcpy(&entry, pe + 40, sizeof(entry));
++    memcpy(&image_size, pe + 80, sizeof(image_size));
++    return stamp == expected_stamp && entry == expected_entry && image_size == expected_size;
++}
++
++void hv_j715_mu_dxe_smoke_capture_bugcheck(void);
++
++static void sample_kernel(u64 pc, u64 lr)
++{
++    static const u8 fingerprint[] = {
++        0xe3, 0x03, 0x02, 0xaa, 0xe2, 0x03, 0x01, 0xaa,
++        0x01, 0x00, 0x40, 0x79, 0x00, 0x04, 0x40, 0xf9,
++        0x30, 0x00, 0x80, 0xd2, 0x40, 0x00, 0x3e, 0xd4,
++    };
++    const u8 *instruction = dxe_code_ptr(pc, sizeof(u32));
++    if (!instruction)
++        return;
++    if (!dxe_kernel_sample.base) {
++        u64 base = ALIGN_DOWN(pc, NT_KERNEL_ALIGNMENT);
++        for (; pc - base < NT_KERNEL_SIZE; base -= NT_KERNEL_ALIGNMENT) {
++            if (base > UINT64_MAX - NT_KERNEL_SIZE ||
++                !dxe_pe_matches(base, NT_KERNEL_SIZE, NT_KERNEL_STAMP, NT_KERNEL_ENTRY))
++                continue;
++            const u8 *code = dxe_code_ptr(base + NT_KERNEL_CODE_RVA, sizeof(fingerprint));
++            if (!code || memcmp(code, fingerprint, sizeof(fingerprint)) != 0)
++                continue;
++            dxe_kernel_sample.base = base;
++            dxe_kernel_sample.first_pc = pc;
++            break;
++        }
++    }
++    if (!dxe_kernel_sample.base || pc - dxe_kernel_sample.base >= NT_KERNEL_SIZE)
++        return;
++    dxe_kernel_sample.pc = pc;
++    dxe_kernel_sample.lr = lr;
++    dxe_kernel_sample.vbar = mrs(VBAR_EL12);
++    dxe_kernel_sample.elr = mrs(ELR_EL12);
++    dxe_kernel_sample.esr = mrs(ESR_EL12);
++    dxe_kernel_sample.far = mrs(FAR_EL12);
++    dxe_kernel_sample.spsr = mrs(SPSR_EL12);
++    memcpy(&dxe_kernel_sample.instruction, instruction, sizeof(u32));
++    const u8 *fault = dxe_code_ptr(dxe_kernel_sample.elr, sizeof(u32));
++    dxe_kernel_sample.fault_instruction_valid = fault && !(dxe_kernel_sample.elr & 3);
++    if (dxe_kernel_sample.fault_instruction_valid)
++        memcpy(&dxe_kernel_sample.fault_instruction, fault, sizeof(u32));
++    hv_j715_mu_dxe_smoke_capture_bugcheck();
++}
++
++static void sample_winload_fault(u64 pc)
++{
++    if (dxe_winload_fault.seen || pc - dxe_winload_base != WINLOAD_SYNC_LOOP ||
++        mrs(VBAR_EL12) != dxe_winload_base + WINLOAD_VECTOR_BASE)
++        return;
++
++    dxe_winload_fault.elr = mrs(ELR_EL12);
++    dxe_winload_fault.esr = mrs(ESR_EL12);
++    dxe_winload_fault.far = mrs(FAR_EL12);
++    dxe_winload_fault.spsr = mrs(SPSR_EL12);
++    const u8 *insn = dxe_code_ptr(dxe_winload_fault.elr, sizeof(u32));
++    if (insn && !(dxe_winload_fault.elr & 3)) {
++        memcpy(&dxe_winload_fault.opcode, insn, sizeof(u32));
++        dxe_winload_fault.opcode_valid = true;
++    }
++    dxe_winload_fault.seen = true;
++}
++
++void hv_j715_mu_dxe_smoke_sample(u64 pc, u64 lr)
++{
++    static const u8 entry_code[] = {
++        0xf3, 0x53, 0xbb, 0xa9, 0xf5, 0x5b, 0x01, 0xa9,
++        0xf7, 0x63, 0x02, 0xa9, 0xf9, 0x6b, 0x03, 0xa9,
++    };
++
++    if (!dxe_active || !dxe_probe_winload || (pc & 3))
++        return;
++    dxe_last_guest_pc = pc;
++    const volatile struct j715_dxe_record *record = DXE_PHYS_PTR(DXE_RECORD_PA);
++    if ((pc >> 48) == 0xffff && record->ebs_signaled) {
++        sample_kernel(pc, lr);
++        return;
++    }
++    if (dxe_winload_pc) {
++        sample_winload_fault(pc);
++        return;
++    }
++    if (!record->boot_image_loads)
++        return;
++    u64 base = ALIGN_DOWN(pc, 0x1000);
++    if (base == dxe_last_probe_page)
++        return;
++    if (!dxe_code_ptr(pc, sizeof(u32)))
++        return;
++    dxe_last_probe_page = base;
++    /* Winload is a Windows boot application, so DxeCore never reports its entry. */
++    for (u64 distance = pc - base; distance < WINLOAD_IMAGE_SIZE && distance <= pc;
++         distance += 0x1000, base -= 0x1000) {
++        if (distance < 0x1000 || distance >= WINLOAD_CODE_END ||
++            base > UINT64_MAX - WINLOAD_ENTRY_RVA ||
++            !dxe_pe_matches(base, WINLOAD_IMAGE_SIZE, WINLOAD_PE_TIMESTAMP, WINLOAD_ENTRY_RVA))
++            continue;
++        const u8 *code = dxe_code_ptr(base + WINLOAD_ENTRY_RVA, sizeof(entry_code));
++        if (code && memcmp(code, entry_code, sizeof(entry_code)) == 0) {
++            dxe_winload_base = base;
++            dxe_winload_pc = pc;
++            sample_winload_fault(pc);
++            return;
++        }
++    }
++}
++
++bool hv_j715_mu_dxe_smoke_should_exit(void)
++{
++    if (!dxe_active)
++        return false;
++    if (dxe_winload_fault.seen)
++        return true;
++    /* PrePi powers itself off after 0x7f; stop anyway if that exit was lost. */
++    if (dxe_checkpoint_pa && read_guest_u64(dxe_checkpoint_pa) == DXE_PREPI_REJECT)
++        return true;
++    if (DXE_NOW() - dxe_start > dxe_deadline_seconds() * DXE_FREQ()) {
++        dxe_deadline_hit = true;
++        return true;
++    }
++    return false;
++}
++
++#ifndef J715_MU_DXE_SMOKE_HOST_TEST
++/*
++ * Live status on the bottom of the panel, refreshed once a second from the EL2 host
++ * tick while the guest runs.  Once Windows takes over the screen stays black and the
++ * end-of-run report only appears if the guest can still be stopped; when it cannot,
++ * the hardware watchdog resets the Mac and nothing is left.  These lines survive on
++ * the panel until that reset, so a photo shows how far the boot got, whether the tick
++ * was still alive (the seconds counter stops moving when it is not), and the last
++ * EL2 breadcrumbs of every CPU.
++ */
++static u64 dxe_overlay_last_s = ~0ULL;
++
++static const char *dxe_phase(void)
++{
++    const volatile struct j715_dxe_record *record = DXE_PHYS_PTR(DXE_RECORD_PA);
++    if (dxe_kernel_sample.base)
++        return "kernel";
++    if (record->ebs_signaled)
++        return "post-EBS";
++    if (dxe_winload_pc)
++        return "winload";
++    if (record->boot_image_loads)
++        return "bootmgr";
++    return "mu";
++}
++
++static __attribute__((unused)) void dxe_overlay_breadcrumbs(void)
++{
++    char line[200];
++    size_t n = snprintf(line, sizeof(line), "EL2 crumbs");
++    for (int cpu = 0; cpu < 10 && n < sizeof(line) - 12; cpu++) {
++        u64 crumbs = hv_wdt_breadcrumbs_read(cpu);
++        n += snprintf(line + n, sizeof(line) - n, " %d:", cpu);
++        for (int i = 7; i >= 0; i--) {
++            char c = (char)(crumbs >> (i * 8));
++            line[n++] = (c >= 0x21 && c <= 0x7e) ? c : '.';
++        }
++        line[n] = 0;
++    }
++    fb_overlay_text(0, line);
++}
++
++void hv_j715_mu_dxe_smoke_overlay(u64 cpu_mask, int exit_reason)
++{
++    if (!dxe_active)
++        return;
++    u64 s = (DXE_NOW() - dxe_start) / DXE_FREQ();
++    if (s == dxe_overlay_last_s)
++        return;
++    dxe_overlay_last_s = s;
++
++    u64 emulated = 0, forwarded = 0;
++    hv_j715_kernel_pmu_counts(&emulated, &forwarded);
++    u64 pc = dxe_last_guest_pc, base = dxe_kernel_sample.base;
++    char where[40];
++    if (base && pc - base < NT_KERNEL_SIZE)
++        snprintf(where, sizeof(where), "nt+0x%lx", pc - base);
++    else
++        snprintf(where, sizeof(where), "pc=0x%lx", pc);
++
++    char line[200];
++    snprintf(line, sizeof(line),
++             "AURA LIVE t=%lus/%us %s %s kpmu=%lu kexc=%lu ahci=%lu cpus=0x%lx exit=%d%s", s,
++             dxe_deadline_seconds(), dxe_phase(), where, emulated, forwarded,
++#ifdef J715_MU_DXE_SMOKE_HOST_TEST
++             0UL,
++#else
++             hv_ahci_commands(),
++#endif
++             cpu_mask, exit_reason, dxe_deadline_hit ? " DEADLINE" : "");
++    fb_overlay_text(1, line);
++    {
++        extern u64 hv_j715_mtp_irq_count;
++        extern bool hv_vgic3_spi_enabled(u32 intid);
++        struct hv_windows_mtp_diag_info mtp_info;
++        hv_windows_mtp_diag(&mtp_info);
++        char mline[200];
++        snprintf(mline, sizeof(mline),
++                 "MTP rdy=%d fail=%d rx=%u mask=0x%x flag=0x%x s991=%d aen=%d i1093=%lu polls=%lu",
++                 (int)mtp_info.ready, (int)mtp_info.failed, mtp_info.rx_count, mtp_info.irq_mask,
++                 mtp_info.irq_flag, (int)hv_vgic3_spi_enabled(991), (int)aic_is_enabled(),
++                 (unsigned long)__atomic_load_n(&hv_j715_mtp_irq_count, __ATOMIC_RELAXED),
++                 (unsigned long)mtp_info.polls);
++        fb_overlay_text(0, mline);
++    }
++}
++
++void hv_j715_mu_dxe_smoke_overlay_step(const char *step, int cpu)
++{
++    if (!dxe_active)
++        return;
++    char line[120];
++    u64 s = (DXE_NOW() - dxe_start) / DXE_FREQ();
++    if (cpu >= 0)
++        snprintf(line, sizeof(line), "AURA STOP t=%lus: %s %d", s, step, cpu);
++    else
++        snprintf(line, sizeof(line), "AURA STOP t=%lus: %s", s, step);
++    fb_overlay_text(2, line);
++    dxe_overlay_breadcrumbs();
++}
++
++void hv_j715_mu_dxe_smoke_record_proxy_trap(const struct exc_info *ctx, u32 reason, u32 type)
++{
++    if (!dxe_active || dxe_proxy_trap.seen)
++        return;
++    dxe_proxy_trap.reason = reason;
++    dxe_proxy_trap.type = type;
++    dxe_proxy_trap.cpu = smp_id();
++    dxe_proxy_trap.elr = ctx->elr;
++    dxe_proxy_trap.elr_phys = ctx->elr_phys;
++    dxe_proxy_trap.esr = ctx->esr;
++    dxe_proxy_trap.far = ctx->far;
++    dxe_proxy_trap.far_phys = ctx->far_phys;
++    u64 hpfar = mrs(HPFAR_EL2);
++    dxe_proxy_trap.ipa = (((hpfar >> 4) & GENMASK(43, 0)) << 12) | (ctx->far & 0xfff);
++    dxe_proxy_trap.afsr1 = ctx->afsr1;
++    dxe_proxy_trap.spsr = ctx->spsr;
++    for (int i = 0; i < 4; i++)
++        dxe_proxy_trap.x[i] = ctx->regs[i];
++    dxe_proxy_trap.el1_vbar = mrs(VBAR_EL12);
++    dxe_proxy_trap.el1_esr = mrs(ESR_EL12);
++    dxe_proxy_trap.el1_elr = mrs(ELR_EL12);
++    dxe_proxy_trap.el1_far = mrs(FAR_EL12);
++    const u8 *code = !(ctx->elr & 3) ? dxe_code_ptr(ctx->elr, sizeof(u32)) : NULL;
++    dxe_proxy_trap.insn_valid = code != NULL;
++    if (code)
++        memcpy(&dxe_proxy_trap.insn, code, sizeof(u32));
++    dxe_proxy_trap.l2c_valid = cpu_features->apple_sysregs_unlocked;
++    if (dxe_proxy_trap.l2c_valid) {
++        dxe_proxy_trap.l2c_sts = mrs(SYS_IMP_APL_L2C_ERR_STS);
++        dxe_proxy_trap.l2c_adr = mrs(SYS_IMP_APL_L2C_ERR_ADR);
++        dxe_proxy_trap.l2c_inf = mrs(SYS_IMP_APL_L2C_ERR_INF);
++    }
++    dxe_proxy_trap.seen = true;
++    hv_j715_mu_dxe_smoke_overlay_step("unhandled EL2 proxy trap on CPU", dxe_proxy_trap.cpu);
++}
++#endif
++
++void hv_j715_mu_dxe_smoke_capture_bugcheck(void)
++{
++    if (!dxe_active || !dxe_kernel_sample.base)
++        return;
++    const u8 *p = dxe_code_ptr(dxe_kernel_sample.base + NT_KERNEL_BUGCHECK_RVA, sizeof(dxe_bugcheck.data));
++    if (!p)
++        return;
++    u64 data[5];
++    memcpy(data, p, sizeof(data));
++    if (!data[0])
++        return;
++    memcpy(dxe_bugcheck.data, data, sizeof(data));
++    dxe_bugcheck.proc[0] = 0;
++    dxe_bugcheck.has_eproc = false;
++    dxe_bugcheck.pid = 0;
++    dxe_bugcheck.exit_status = 0;
++    if ((data[0] == 0xef || data[0] == 0xc000021a) && (data[1] >> 48) == 0xffff) {
++        u64 va = data[0] == 0xef ? data[1] + NT_EPROCESS_IMAGE_NAME_OFF : data[1];
++        const u8 *s = dxe_code_ptr(va, 16);
++        if (s) {
++            size_t n = 0;
++            for (; n < 15 && s[n] >= 0x20 && s[n] <= 0x7e; n++)
++                dxe_bugcheck.proc[n] = (char)s[n];
++            dxe_bugcheck.proc[n] = 0;
++        }
++        if (data[0] == 0xef) {
++            const u8 *pidp = dxe_code_ptr(data[1] + NT_EPROCESS_PID_OFF, 8);
++            const u8 *extp = dxe_code_ptr(data[1] + NT_EPROCESS_EXIT_STAT_OFF, 4);
++            if (pidp)
++                memcpy(&dxe_bugcheck.pid, pidp, 8);
++            if (extp)
++                memcpy(&dxe_bugcheck.exit_status, extp, 4);
++            dxe_bugcheck.has_eproc = pidp != NULL || extp != NULL;
++        }
++    }
++    dxe_bugcheck.valid = true;
++}
++
++void hv_j715_mu_dxe_smoke_capture_reset_stack(u64 fp, u64 lr)
++{
++    if (!dxe_active || dxe_bugcheck.stack_len)
++        return;
++    hv_j715_mu_dxe_smoke_capture_bugcheck();
++    if (lr)
++        dxe_bugcheck.stack[dxe_bugcheck.stack_len++] = lr;
++    for (u32 i = 0; i < 7 && dxe_bugcheck.stack_len < 8 && (fp >> 48) == 0xffff && !(fp & 7); i++) {
++        const u8 *frame = dxe_code_ptr(fp, 16);
++        if (!frame)
++            break;
++        u64 next_fp = 0, next_lr = 0;
++        memcpy(&next_fp, frame, 8);
++        memcpy(&next_lr, frame + 8, 8);
++        if (next_lr)
++            dxe_bugcheck.stack[dxe_bugcheck.stack_len++] = next_lr;
++        if (next_fp <= fp)
++            break;
++        fp = next_fp;
++    }
++}
++
++static void print_uart_tail(void)
++{
++    u32 len = dxe_uart_total < DXE_UART_TAIL ? dxe_uart_total : DXE_UART_TAIL;
++    u32 start = dxe_uart_total - len;
++    printf("--- MU SERIAL TAIL (%u of %u bytes) ---\n", len, dxe_uart_total);
++    for (u32 i = 0; i < len; i++) {
++        char c = dxe_uart_ring[(start + i) % DXE_UART_RING];
++        if (c == '\n' || (c >= 0x20 && c <= 0x7e))
++            printf("%c", c);
++    }
++    printf("\n--- END OF MU SERIAL TAIL ---\n");
++}
++
++static void print_alloc_call(const struct j715_allocate_pages_call *call,
++                             const struct j715_allocate_pages_trace *trace,
++                             const struct j715_dxe_record *wbm)
++{
++    const char *image = "pc=";
++    u64 pc = call->caller;
++    if (pc >= wbm->boot_image_base && pc - wbm->boot_image_base < wbm->boot_image_size) {
++        image = "WBM+";
++        pc -= wbm->boot_image_base;
++    } else if (pc >= trace->dxe_base && pc - trace->dxe_base < trace->dxe_size) {
++        image = "DxeCore+";
++        pc -= trace->dxe_base;
++    }
++
++    printf("  %s0x%lx type=%u mem=%u pages=%lu\n", image, pc, call->type, call->memory_type,
++           call->pages);
++    printf("    in=0x%lx out=0x%lx status=0x%lx\n", call->requested, call->allocated,
++           call->status);
++}
++
++static void print_alloc_trace(const struct j715_dxe_record *wbm)
++{
++    const struct j715_allocate_pages_trace *trace = DXE_PHYS_PTR(DXE_ALLOC_TRACE_PA);
++    dc_ivac_range((void *)trace, ALIGN_UP(sizeof(*trace), 64));
++    sysop("dsb sy");
++    if (trace->magic != DXE_ALLOC_TRACE_MAGIC)
++        return;
++
++    printf("\nJ715 ALLOCATE PAGES: calls=%u exact-failures=%u\n", trace->calls,
++           trace->exact_failures);
++    u32 recent = trace->calls < DXE_ALLOC_TRACE_COUNT ? trace->calls : DXE_ALLOC_TRACE_COUNT;
++    if (recent)
++        printf("Recent completions:\n");
++    for (u32 i = trace->calls - recent; i < trace->calls; i++)
++        print_alloc_call(&trace->recent[i % DXE_ALLOC_TRACE_COUNT], trace, wbm);
++    u32 failures = trace->exact_failures < DXE_ALLOC_TRACE_COUNT ?
++                       trace->exact_failures : DXE_ALLOC_TRACE_COUNT;
++    if (failures)
++        printf("First AllocateAddress failures:\n");
++    for (u32 i = 0; i < failures; i++)
++        print_alloc_call(&trace->failed_exact[i], trace, wbm);
++}
++
++static void dxe_finish_wbm(const char *result, bool show_log, const struct j715_dxe_record *wbm)
++    __attribute__((noreturn));
++static void dxe_finish_wbm(const char *result, bool show_log, const struct j715_dxe_record *wbm)
++{
++    unsigned result_ms = dxe_probe_winload ? WINPE_RESULT_MS : DXE_RESULT_MS;
++    /* Restart the hardware countdown so the report gets its full display time. */
++    wdt_arm_seconds(result_ms / 1000 + 15);
++    fb_set_active(true);
++    if (show_log)
++        print_uart_tail();
++    if (wbm) {
++#ifndef J715_MU_DXE_SMOKE_HOST_TEST
++        hv_j715_wbm_print_pmu();
++#endif
++        print_alloc_trace(wbm);
++    }
++    if (dxe_probe_winload) {
++        printf("J715 Winload probe: last PC=0x%lx, winload PC=0x%lx, image=0x%lx\n",
++               dxe_last_guest_pc, dxe_winload_pc, dxe_winload_base);
++        if (wbm)
++            printf("J715 Winload progress: loader=%u ExitBootServices event=%u\n",
++                   dxe_winload_pc != 0, wbm->ebs_signaled);
++    }
++    if (dxe_winload_fault.seen) {
++        printf("J715 Winload fault: ELR_EL1=0x%lx ESR_EL1=0x%lx FAR_EL1=0x%lx\n",
++               dxe_winload_fault.elr, dxe_winload_fault.esr, dxe_winload_fault.far);
++        printf("J715 Winload fault: SPSR_EL1=0x%lx opcode=0x%08x valid=%d\n",
++               dxe_winload_fault.spsr, dxe_winload_fault.opcode, dxe_winload_fault.opcode_valid);
++    }
++    if (dxe_kernel_sample.base) {
++        printf("J715 Kernel: first RVA=0x%lx last RVA=0x%lx base=0x%lx\n",
++               dxe_kernel_sample.first_pc - dxe_kernel_sample.base,
++               dxe_kernel_sample.pc - dxe_kernel_sample.base, dxe_kernel_sample.base);
++        printf("J715 Kernel: lr=0x%lx instruction=0x%08x VBAR_EL1=0x%lx\n",
++               dxe_kernel_sample.lr, dxe_kernel_sample.instruction, dxe_kernel_sample.vbar);
++        printf("J715 Kernel EL1: ELR=0x%lx ESR=0x%lx FAR=0x%lx\n",
++               dxe_kernel_sample.elr, dxe_kernel_sample.esr, dxe_kernel_sample.far);
++        printf("J715 Kernel EL1: SPSR=0x%lx ELR instruction=0x%08x valid=%d\n",
++               dxe_kernel_sample.spsr, dxe_kernel_sample.fault_instruction,
++               dxe_kernel_sample.fault_instruction_valid);
++    }
++    if (dxe_bugcheck.valid) {
++        printf("J715 Kernel BugCheck: code=0x%lx p1=0x%lx p2=0x%lx%s%s\n", dxe_bugcheck.data[0],
++               dxe_bugcheck.data[1], dxe_bugcheck.data[2],
++               dxe_bugcheck.proc[0] ? " proc=" : "", dxe_bugcheck.proc);
++        if (dxe_bugcheck.has_eproc)
++            printf("J715 BugCheck EPROCESS: pid=%lu exit_status=0x%08x\n", dxe_bugcheck.pid,
++                   dxe_bugcheck.exit_status);
++        printf("J715 Kernel BugCheck: p3=0x%lx p4=0x%lx (nt base=0x%lx)\n", dxe_bugcheck.data[3],
++               dxe_bugcheck.data[4], dxe_kernel_sample.base);
++        if (dxe_bugcheck.stack_len) {
++            printf("J715 BugCheck stack:");
++            for (u32 i = 0; i < dxe_bugcheck.stack_len; i++) {
++                u64 addr = dxe_bugcheck.stack[i];
++                if (dxe_kernel_sample.base && addr >= dxe_kernel_sample.base &&
++                    addr - dxe_kernel_sample.base < NT_KERNEL_SIZE)
++                    printf(" nt+0x%lx", addr - dxe_kernel_sample.base);
++                else
++                    printf(" 0x%lx", addr);
++            }
++            printf("\n");
++        }
++    }
++#ifndef J715_MU_DXE_SMOKE_HOST_TEST
++    if (dxe_probe_winload)
++        hv_j715_print_percpu_telemetry();
++#endif
++    if (dxe_proxy_trap.seen) {
++        printf("J715 Proxy trap: reason=%u type=%u cpu=%d EC=0x%lx ESR=0x%lx\n",
++               dxe_proxy_trap.reason, dxe_proxy_trap.type, dxe_proxy_trap.cpu,
++               (dxe_proxy_trap.esr >> 26) & 0x3f, dxe_proxy_trap.esr);
++        printf("J715 Proxy trap: ELR=0x%lx pa=0x%lx insn=0x%08x valid=%d SPSR=0x%lx\n",
++               dxe_proxy_trap.elr, dxe_proxy_trap.elr_phys, dxe_proxy_trap.insn,
++               dxe_proxy_trap.insn_valid, dxe_proxy_trap.spsr);
++        printf("J715 Proxy trap: FAR=0x%lx pa=0x%lx IPA=0x%lx AFSR1=0x%lx\n",
++               dxe_proxy_trap.far, dxe_proxy_trap.far_phys, dxe_proxy_trap.ipa,
++               dxe_proxy_trap.afsr1);
++        printf("J715 Proxy trap: x0=0x%lx x1=0x%lx x2=0x%lx x3=0x%lx\n", dxe_proxy_trap.x[0],
++               dxe_proxy_trap.x[1], dxe_proxy_trap.x[2], dxe_proxy_trap.x[3]);
++        printf("J715 Proxy trap EL1: VBAR=0x%lx ELR=0x%lx ESR=0x%lx FAR=0x%lx\n",
++               dxe_proxy_trap.el1_vbar, dxe_proxy_trap.el1_elr, dxe_proxy_trap.el1_esr,
++               dxe_proxy_trap.el1_far);
++        if (dxe_proxy_trap.l2c_valid)
++            printf("J715 Proxy trap L2C: STS=0x%lx ADR=0x%lx INF=0x%lx\n",
++                   dxe_proxy_trap.l2c_sts, dxe_proxy_trap.l2c_adr, dxe_proxy_trap.l2c_inf);
++    }
++    printf("\nJ715 MU DXE SMOKE: %s\nRebooting in %u seconds.\n", result, result_ms / 1000);
++    iodev_console_flush();
++    mdelay(result_ms);
++    flush_and_reboot();
++}
++
++static void dxe_finish(const char *result, bool show_log) __attribute__((noreturn));
++static void dxe_finish(const char *result, bool show_log)
++{
++    dxe_finish_wbm(result, show_log, NULL);
++}
++
++void hv_j715_mu_dxe_smoke_run(void)
++{
++    char msg[160];
++    dxe_probe_winload = false;
++
++    if (chip_id != T8132 || board_id != 0x2e || !adt_is_compatible(adt, 0, "J715AP"))
++        dxe_finish("REFUSED (wrong board)", false);
++    if (!fb.hwptr || !fb.width || !fb.height)
++        dxe_finish("REFUSED (panel unavailable)", false);
++    if (wdt_arm_seconds(DXE_WATCHDOG_SECONDS))
++        dxe_finish("REFUSED (watchdog unavailable)", false);
++
++    fb_set_active(true);
++    printf("\nJ715 MU DXE SMOKE: RUNNING (40/60-second deadline, 90-second hardware reset)\n");
++
++    u64 ram_start = cur_boot_args.phys_base;
++    u64 ram_size = cur_boot_args.mem_size;
++    u32 adt_size = cur_boot_args.devtree_size;
++    if (ram_start < DXE_DRAM_BASE || ram_start > DXE_GUEST_BASE || !ram_size ||
++        ram_start > UINT64_MAX - ram_size ||
++        ram_start + ram_size < DXE_GUEST_BASE + DXE_GUEST_SIZE || cur_boot_args.revision < 1 ||
++        cur_boot_args.revision > 3 || cur_boot_args.version < 1 || cur_boot_args.version > 3 ||
++        !adt || !adt_size || adt_size > DXE_ADT_MAX)
++        dxe_finish("FAIL (invalid host handoff)", false);
++
++    u64 payload_pa = DXE_PAYLOAD_PA();
++    u64 kdata_top = cur_boot_args.top_of_kernel_data;
++    struct j715_dxe_payload_hdr hdr;
++    if (payload_pa > UINT64_MAX - sizeof(hdr) || payload_pa + sizeof(hdr) > kdata_top)
++        dxe_finish("FAIL (invalid embedded firmware)", false);
++
++    const u8 *payload_ptr = DXE_PHYS_PTR(payload_pa);
++    memcpy(&hdr, payload_ptr, sizeof(hdr));
++    bool winpe = hdr.magic == DXE_WINPE_MAGIC;
++    if ((!winpe && hdr.magic != DXE_PAYLOAD_MAGIC) || hdr.raw_size < 0x8000 ||
++        hdr.raw_size > DXE_FD_RESERVATION || !hdr.gz_size ||
++        hdr.gz_size > kdata_top - (payload_pa + sizeof(hdr)) || hdr.checkpoint_offset < 8 ||
++        hdr.checkpoint_offset > hdr.raw_size - sizeof(u64) || (hdr.checkpoint_offset & 7))
++        dxe_finish("FAIL (invalid embedded firmware)", false);
++
++    dxe_guest_size = winpe ? DXE_WINPE_GUEST_SIZE : DXE_GUEST_SIZE;
++    u64 fd_pa = winpe ? DXE_WINPE_FD_PA : DXE_GUEST_BASE;
++    u64 src_ba = winpe ? DXE_WINPE_SRC_BA : DXE_SRC_BA;
++    u64 src_adt = src_ba + DXE_PAGE;
++    const u8 *ramdisk = payload_ptr + sizeof(hdr) + hdr.gz_size;
++    u64 disk_size = 0;
++    bool nvme_winpe = false;
++    if (winpe) {
++        u64 available = kdata_top - (payload_pa + sizeof(hdr) + hdr.gz_size);
++        disk_size = appended_disk_size(ramdisk, available);
++#ifndef J715_MU_DXE_SMOKE_HOST_TEST
++        /* Stage-1 Mach-O has no appended NTASIRDK (iBoot places ADT/alignment before kdata_top). */
++        if (!disk_size && (available < 8 || memcmp(ramdisk, "NTASIRDK", 8) != 0))
++            nvme_winpe = true;
++#endif
++        if ((!disk_size && !nvme_winpe) || ram_start + ram_size < DXE_GUEST_BASE + dxe_guest_size)
++            dxe_finish("FAIL (invalid WinPE RAM disk or guest window)", false);
++    }
++
++    u64 hv_flags = 0;
++    bool fb_shadow = false;
++#ifndef J715_MU_DXE_SMOKE_HOST_TEST
++#ifdef AURA_J715_MTP
++    if (winpe)
++        hv_flags |= HV_WINDOWS_MTP;
++#endif
++    if (winpe && (cur_boot_args.video.depth & 0xff) == 30) {
++        hv_flags |= HV_WINDOWS_FB_SHADOW;
++        fb_shadow = true;
++    }
++    if (winpe)
++        wdt_arm_seconds(DXE_WINPE_DEADLINE_SECONDS + 35);
++#endif
++    u64 high = heapblock_high_water();
++    u64 limit = heapblock_limit();
++    u64 fb_base = 0, fb_size = 0;
++    if (cur_boot_args.video.base && cur_boot_args.video.stride && cur_boot_args.video.height &&
++        cur_boot_args.video.stride <= (1ULL << 20) && cur_boot_args.video.height <= (1ULL << 20)) {
++        u64 raw_fb = cur_boot_args.video.base;
++        u64 raw_bytes = cur_boot_args.video.stride * cur_boot_args.video.height;
++        fb_base = ALIGN_DOWN(raw_fb, DXE_PAGE);
++        fb_size = ALIGN_UP((raw_fb - fb_base) + raw_bytes, DXE_PAGE);
++    }
++    if (!fb_size)
++        dxe_finish("REFUSED (panel unavailable)", false);
++
++    u64 hit_base, hit_size;
++    if (window_is_reserved(DXE_GUEST_BASE, dxe_guest_size, fb_base, fb_size, &hit_base,
++                           &hit_size)) {
++        snprintf(msg, sizeof(msg), "FAIL (guest RAM overlaps reserved [0x%lx, +0x%lx))", hit_base,
++                 hit_size);
++        dxe_finish(msg, false);
++    }
++
++    u64 heap_end = DXE_GUEST_BASE;
++#ifndef J715_MU_DXE_SMOKE_HOST_TEST
++    if (hv_flags & HV_WINDOWS_MTP) {
++        if (window_is_reserved(HV_MTP_J715_STAGE_PA, HV_MTP_RESERVE_SIZE, fb_base, fb_size,
++                               &hit_base, &hit_size))
++            dxe_finish("FAIL (MTP staging overlaps reserved memory)", false);
++        heap_end = HV_MTP_J715_STAGE_PA;
++    }
++#endif
++    if (high > heap_end - DXE_PT_SLACK || (limit && limit < high + DXE_PT_SLACK))
++        dxe_finish("FAIL (no room for guest)", false);
++    /* Keep Aura's heap below both the MTP pool and guest RAM, including during hv_init. */
++    if (!limit || limit > heap_end)
++        heapblock_set_limit((void *)(uintptr_t)heap_end);
++    if (hv_windows_configure(hv_flags) < 0 || hv_init() < 0)
++        dxe_finish("FAIL (hypervisor initialization)", false);
++
++    u8 *fd_ptr = DXE_PHYS_PTR(fd_pa);
++    u8 *dest_ptr = DXE_PHYS_PTR(DXE_DEST_BA);
++    memset(fd_ptr, 0, DXE_FD_RESERVATION);
++    memset(DXE_PHYS_PTR(src_ba), 0, DXE_PAGE + DXE_ADT_MAX);
++    memset(dest_ptr, 0, DXE_DEST_BYTES);
++
++    unsigned int dest_len = (unsigned int)DXE_FD_RESERVATION;
++    unsigned int src_len = hdr.gz_size;
++    int uz = tinf_gzip_uncompress(fd_ptr, &dest_len, payload_ptr + sizeof(hdr), &src_len);
++    if (uz != TINF_OK || dest_len != hdr.raw_size)
++        dxe_finish("FAIL (firmware decompression)", false);
++
++    u8 digest[32];
++    aura_sha256(fd_ptr, hdr.raw_size, digest);
++    if (memcmp(digest, hdr.raw_sha256, sizeof(digest)) != 0)
++        dxe_finish("FAIL (firmware checksum)", false);
++
++    u64 fd_hdr_size = 0;
++    u64 initial_ckpt = 0;
++    memcpy(&fd_hdr_size, fd_ptr + 0x10, sizeof(fd_hdr_size));
++    memcpy(&initial_ckpt, fd_ptr + hdr.checkpoint_offset, sizeof(initial_ckpt));
++    if (memcmp(fd_ptr + 0x38, "ARM\x64", 4) != 0 || fd_hdr_size != DXE_FD_RESERVATION ||
++        memcmp(fd_ptr + hdr.checkpoint_offset - 8, "AURORAMU", 8) != 0 || initial_ckpt != 0)
++        dxe_finish("FAIL (invalid firmware header)", false);
++
++    if (disk_size) {
++        u8 *disk_ptr = DXE_PHYS_PTR(fd_pa + DXE_FD_RESERVATION);
++        memcpy(disk_ptr, ramdisk, disk_size);
++        dc_civac_range(disk_ptr, disk_size);
++        printf("J715 WinPE: staged NTASIRDK at 0x%lx (0x%lx bytes)\n",
++               (u64)(fd_pa + DXE_FD_RESERVATION), disk_size);
++    } else if (nvme_winpe) {
++#ifndef J715_MU_DXE_SMOKE_HOST_TEST
++        j715_adopt_chained_sart(ramdisk, (const u8 *)(uintptr_t)kdata_top);
++        u8 *disk_ptr = DXE_PHYS_PTR(fd_pa + DXE_FD_RESERVATION);
++        u64 max_rdk = (DXE_GUEST_BASE + dxe_guest_size) - (fd_pa + DXE_FD_RESERVATION);
++        if (!load_winpe_from_nvme(disk_ptr, max_rdk, &disk_size))
++            dxe_finish("FAIL (NVMe J715WINPE load)", false);
++        printf("J715 WinPE: staged NVMe NTASIRDK at 0x%lx (0x%lx bytes)\n",
++               (u64)(fd_pa + DXE_FD_RESERVATION), disk_size);
++#endif
++    }
++
++    struct boot_args *guest_ba = DXE_PHYS_PTR(src_ba);
++    memcpy(DXE_PHYS_PTR(src_adt), adt, adt_size);
++#ifndef J715_MU_DXE_SMOKE_HOST_TEST
++    if (winpe) {
++        const u32 mtp_disabled = (hv_flags & HV_WINDOWS_MTP) ? 0 : 1;
++        size_t guest_adt_size = adt_size;
++        if (!hv_windows_adt_set_or_insert(DXE_PHYS_PTR(src_adt), &guest_adt_size, DXE_ADT_MAX,
++                                          "/chosen", "aura,windows-mtp-disabled", &mtp_disabled,
++                                          sizeof(mtp_disabled)))
++            dxe_finish("FAIL (publishing MTP handoff)", false);
++        adt_size = guest_adt_size;
++    }
++#endif
++    *guest_ba = cur_boot_args;
++    guest_ba->phys_base = DXE_GUEST_BASE;
++    guest_ba->mem_size = dxe_guest_size;
++    if (cur_boot_args.virt_base > UINT64_MAX - (DXE_GUEST_BASE - ram_start))
++        dxe_finish("FAIL (invalid host handoff)", false);
++    guest_ba->virt_base = cur_boot_args.virt_base + (DXE_GUEST_BASE - ram_start);
++    guest_ba->devtree = (void *)(uintptr_t)(guest_ba->virt_base + (src_adt - DXE_GUEST_BASE));
++    guest_ba->devtree_size = adt_size;
++    guest_ba->top_of_kernel_data = src_adt + ALIGN_UP(adt_size, DXE_PAGE);
++
++    dc_civac_range(fd_ptr, DXE_FD_RESERVATION);
++    dc_civac_range(guest_ba, DXE_PAGE + ALIGN_UP(adt_size, DXE_PAGE));
++    dc_civac_range(dest_ptr, DXE_DEST_BYTES);
++    sysop("dsb sy");
++    ic_ialluis();
++    sysop("dsb ish");
++    sysop("isb");
++
++    /* Same Stage-2 shape as every standalone Mu boot, restricted to one RAM window. */
++    if (hv_map_hw(DXE_MMIO_BASE, DXE_MMIO_BASE, ram_start - DXE_MMIO_BASE) < 0 ||
++        hv_map_hw(DXE_GUEST_BASE, DXE_GUEST_BASE, dxe_guest_size) < 0 ||
++        (!fb_shadow && hv_map_hw(fb_base, fb_base, fb_size) < 0))
++        dxe_finish("FAIL (guest mapping)", false);
++
++#ifndef J715_MU_DXE_SMOKE_HOST_TEST
++    if (winpe) {
++        u64 ahci_pa = DXE_GUEST_BASE + dxe_guest_size;
++        u64 ahci_size = 256ULL << 20;
++        u64 ahci_hit_base = 0, ahci_hit_size = 0;
++        if (ram_start + ram_size >= ahci_pa + ahci_size &&
++            !window_is_reserved(ahci_pa, ahci_size, fb_base, fb_size, &ahci_hit_base,
++                                &ahci_hit_size)) {
++            memset(DXE_PHYS_PTR(ahci_pa), 0, ahci_size);
++            dc_civac_range(DXE_PHYS_PTR(ahci_pa), ahci_size);
++            if (hv_ahci_attach_j715_ram(DXE_GUEST_BASE, dxe_guest_size, ahci_pa, ahci_size) < 0)
++                printf("J715 AHCI: attach failed (continuing without AHCI)\n");
++        }
++        /* Wake USB-C PD controllers (hpm0/hpm1 over SPMI) so 5V VBUS turns on. */
++        spmi_dev_t *spmi = spmi_init("/arm-io/nub-spmi-a0");
++        if (spmi) {
++            static const char *const hpms[] = {"/arm-io/nub-spmi-a0/hpm0",
++                                               "/arm-io/nub-spmi-a0/hpm1"};
++            for (size_t i = 0; i < ARRAY_SIZE(hpms); i++) {
++                tps6598x_dev_t *tps = tps6598x_init_spmi(hpms[i], spmi);
++                if (tps) {
++                    int pr = tps6598x_powerup(tps);
++                    printf("J715 USB: %s powerup=%d\n", hpms[i], pr);
++                    free(tps);
++                }
++            }
++            spmi_shutdown(spmi);
++        }
++        /* Power up usb-drd1 (left-rear USB-C) and set dart-usb1 to 1:1 bypass for USBXHCI.SYS. */
++        pmgr_adt_power_enable("/arm-io/dart-usb1");
++        pmgr_adt_power_enable("/arm-io/usb-drd1");
++        int dpath[8];
++        if (adt_path_offset_trace(adt, "/arm-io/dart-usb1", dpath) > 0) {
++            for (int inst = 0; inst < 2; inst++) {
++                u64 dbase = 0, dsz = 0;
++                if (adt_get_reg(adt, dpath, "reg", inst, &dbase, &dsz) == 0 && dbase) {
++                    write32(dbase + 0x1000, 0x6);
++                    write32(dbase + 0x1004, 0x6);
++                    write32(dbase + 0x80, 0); /* TLB flush all */
++                }
++            }
++            printf("J715 USB: dart-usb1 set to bypass mode\n");
++        }
++        int upath[8];
++        u64 ubase = 0, usz = 0;
++        if (adt_path_offset_trace(adt, "/arm-io/usb-drd1", upath) > 0 &&
++            adt_get_reg(adt, upath, "reg", 0, &ubase, &usz) == 0 && ubase) {
++            mask32(ubase + 0xc110, 0x3000, 0x1000); /* DWC3 GCTL PRTCAPDIR = host */
++            mask32(ubase + 0xc200, BIT(6), 0);      /* GUSB2PHYCFG0 clear SUSPHY */
++            mask32(ubase + 0xc2c0, BIT(17), 0);     /* GUSB3PIPECTL0 clear SUSPHY */
++            printf("J715 USB: usb-drd1 0x%lx host mode GCTL=0x%x\n", ubase, read32(ubase + 0xc110));
++        }
++    }
++#endif
++
++    int uart_path[8];
++    dxe_uart_total = 0;
++    dxe_uart_base = 0;
++    dxe_exception_match = 0;
++    dxe_sync_exception_seen = false;
++    if (adt_path_offset_trace(adt, "/arm-io/uart0", uart_path) > 0 &&
++        adt_get_reg(adt, uart_path, "reg", 0, &dxe_uart_base, NULL) == 0 && dxe_uart_base) {
++        if (hv_map_hook(dxe_uart_base, handle_dxe_uart, DXE_PAGE) < 0)
++            dxe_finish("FAIL (guest mapping)", false);
++    } else {
++        dxe_finish("FAIL (UART0 missing from ADT)", false);
++    }
++
++    printf("J715 MU DXE SMOKE: Mu at 0x%lx, guest RAM [0x%lx, +0x%lx), fb 0x%lx (%lux%lu), "
++           "UART0 0x%lx hooked\n",
++           fd_pa, (u64)DXE_GUEST_BASE, dxe_guest_size, cur_boot_args.video.base,
++           cur_boot_args.video.width, cur_boot_args.video.height, dxe_uart_base);
++    printf("J715 MU DXE SMOKE: handing the panel to UEFI\n");
++    iodev_console_flush();
++
++    /* From here the panel belongs to Mu's GraphicsConsole until the guest exits. */
++    fb_set_active(false);
++    dxe_checkpoint_pa = fd_pa + hdr.checkpoint_offset;
++    dxe_deadline_hit = false;
++    dxe_probe_winload = winpe;
++    dxe_last_guest_pc = 0;
++    dxe_last_probe_page = 0;
++    dxe_winload_pc = 0;
++    dxe_winload_base = 0;
++    memset(&dxe_winload_fault, 0, sizeof(dxe_winload_fault));
++    memset(&dxe_kernel_sample, 0, sizeof(dxe_kernel_sample));
++    memset(&dxe_proxy_trap, 0, sizeof(dxe_proxy_trap));
++    memset(&dxe_bugcheck, 0, sizeof(dxe_bugcheck));
++    dxe_start = DXE_NOW();
++    dxe_active = true;
++
++    u64 regs[4] = {src_ba, 0, 0, 0};
++    int status = hv_start(fd_ptr, regs);
++
++#ifndef J715_MU_DXE_SMOKE_HOST_TEST
++    hv_j715_winload_restore_vbar_trap();
++    hv_fb_shadow_ctl(HV_FB_SHADOW_CTL_PAUSE);
++#endif
++    dxe_active = false;
++    u64 elapsed_ms = (DXE_NOW() - dxe_start) * 1000 / DXE_FREQ();
++    u64 ckpt = read_guest_u64(dxe_checkpoint_pa);
++    struct j715_dxe_record rec;
++    dc_ivac_range(DXE_PHYS_PTR(DXE_RECORD_PA), 384);
++    sysop("dsb sy");
++    memcpy(&rec, DXE_PHYS_PTR(DXE_RECORD_PA), sizeof(rec));
++
++    fb_set_active(true);
++    printf("\nJ715 MU DXE TELEMETRY: status=%d prepi=0x%lx dxe=0x%lx ticks=%lu gop=%ux%u "
++           "text=%ux%u time=%lums deadline=%d uart=%u\n",
++           status, ckpt, rec.magic == DXE_RECORD_MAGIC ? rec.stage : 0,
++           rec.magic == DXE_RECORD_MAGIC ? rec.timer_ticks : 0, rec.width, rec.height,
++           rec.columns, rec.rows, elapsed_ms, dxe_deadline_hit, dxe_uart_total);
++    bool bds = rec.magic == DXE_RECORD_MAGIC && rec.bds_magic == DXE_BDS_MAGIC;
++    if (bds)
++        printf("J715 MU BDS TELEMETRY: failures=0x%lx image=0x%lx memmap=%u free=%luMiB "
++               "wait100=%ums blockio=%u fs=%u acpi=%u\n",
++               rec.bds_failures, rec.image_base, rec.memmap_entries,
++               rec.conventional_pages / 256, rec.wait_event_ms, rec.block_io_handles,
++               rec.fs_handles, rec.acpi_tables);
++    bool rdk_profile = rec.magic == DXE_RECORD_MAGIC && (rec.profile & DXE_PROFILE_RAMDISK);
++    bool rdk = rdk_profile && rec.rdk_magic == DXE_RDK_MAGIC;
++    if (rdk)
++        printf("J715 MU RAMDISK TELEMETRY: failures=0x%lx disk=0x%lx+%luMiB bootaa64=%u "
++               "marker=%u\n",
++               rec.rdk_failures, rec.rdk_base, rec.rdk_size >> 20, rec.boot_file_size,
++               rec.marker_bytes);
++    bool ebs_profile = rec.magic == DXE_RECORD_MAGIC && (rec.profile & DXE_PROFILE_EBS);
++    bool ebs = ebs_profile && rec.ebs_magic == DXE_EBS_MAGIC;
++    if (ebs)
++        printf("J715 MU EBS TELEMETRY: failures=0x%lx attempts=%u runtime=%u/%luKiB "
++               "gettime=0x%lx exit=0x%lx rt-gettime=0x%lx rt-getvar=0x%lx svam=0x%lx "
++               "virt-gettime=0x%lx rtc=%lu post-ebs=%ums reset-via=%s\n",
++               rec.ebs_failures, rec.ebs_attempts, rec.runtime_descriptors,
++               rec.runtime_pages * 4, rec.st_gettime_boot, rec.st_exit, rec.st_gettime_rt,
++               rec.st_getvar_rt, rec.st_svam, rec.st_gettime_virt, rec.rtc_stamp,
++               rec.post_ebs_ms, rec.reset_via ? "psci" : "ResetSystem");
++
++    bool wbm_profile = rec.magic == DXE_RECORD_MAGIC && (rec.profile & DXE_PROFILE_WBM);
++    bool wbm = wbm_profile && rec.wbm_magic == DXE_WBM_MAGIC;
++    rec.last_text[DXE_WBM_TEXT - 1] = 0;
++    for (int i = 0; i < DXE_WBM_TEXT - 1 && rec.last_text[i]; i++)
++        if (rec.last_text[i] < 0x20 || rec.last_text[i] > 0x7e)
++            rec.last_text[i] = '?';
++    u32 wbm_alive_ms = rec.heartbeat > rec.heartbeat_at_boot ?
++                           (rec.heartbeat - rec.heartbeat_at_boot) * 10 : 0;
++    if (wbm)
++        printf("J715 MU WBM TELEMETRY: loads=%u bootaa64=0x%lx+0x%lx machine=0x%x stamp=0x%x "
++               "images=%u after=%u text=%u gop-setmode=%u ebs=%u alive=%ums last=\"%s\"\n",
++               rec.boot_image_loads, rec.boot_image_base, rec.boot_image_size,
++               rec.boot_image_machine, rec.boot_image_stamp, rec.loaded_images,
++               rec.images_after_boot, rec.text_writes, rec.gop_set_modes, rec.ebs_signaled,
++               wbm_alive_ms, rec.last_text);
++
++    if (dxe_proxy_trap.seen)
++        dxe_finish_wbm("STOP (unhandled EL2 proxy trap)", true, wbm ? &rec : NULL);
++    if (status < 0)
++        dxe_finish("FAIL (hypervisor refused to start the guest)", true);
++    if (ckpt == DXE_PREPI_REJECT)
++        dxe_finish("FAIL (Mu rejected handoff 0x7f)", true);
++    if (rec.magic != DXE_RECORD_MAGIC) {
++        snprintf(msg, sizeof(msg), "FAIL (DXE smoke driver never ran, PrePi checkpoint 0x%lx)",
++                 ckpt);
++        dxe_finish(msg, true);
++    }
++    if (wbm_profile) {
++        if (dxe_sync_exception_seen ||
++            !strncmp(rec.last_text, dxe_sync_exception, sizeof(dxe_sync_exception) - 1))
++            dxe_finish_wbm("FAIL (WBM smoke: synchronous exception)", true, &rec);
++        if (!wbm)
++            dxe_finish_wbm("FAIL (WBM smoke: DXE observer record missing)", true, &rec);
++        if (!rec.boot_image_loads) {
++            snprintf(msg, sizeof(msg),
++                     "FAIL (WBM smoke: BOOTAA64.EFI never loaded, DXE stage 0x%lx, %u images)",
++                     rec.stage, rec.loaded_images);
++            dxe_finish_wbm(msg, true, &rec);
++        }
++        if (rec.boot_image_machine != 0xaa64) {
++            snprintf(msg, sizeof(msg), "FAIL (WBM smoke: BOOTAA64.EFI machine 0x%x)",
++                     rec.boot_image_machine);
++            dxe_finish_wbm(msg, true, &rec);
++        }
++        if (winpe && dxe_winload_fault.seen)
++            dxe_finish_wbm("FAIL (winload.efi entered its synchronous EL1 exception vector)",
++                           true, &rec);
++        if (dxe_deadline_hit) {
++            snprintf(msg, sizeof(msg),
++                     "FAIL (WBM smoke: %u s deadline; heartbeat %u ms, text %u, EBS %u)",
++                     dxe_deadline_seconds(), wbm_alive_ms, rec.text_writes, rec.ebs_signaled);
++            dxe_finish_wbm(msg, true, &rec);
++        }
++        if (winpe && dxe_winload_pc)
++            dxe_finish_wbm("OBSERVED winload.efi before guest exit", true, &rec);
++        if (winpe)
++            dxe_finish_wbm("INCONCLUSIVE (guest exited before winload.efi was observed)", true, &rec);
++        if (status != 1 && status != 2) {
++            snprintf(msg, sizeof(msg), "FAIL (WBM smoke: unexpected guest exit %d)", status);
++            dxe_finish_wbm(msg, true, &rec);
++        }
++        snprintf(msg, sizeof(msg),
++                 "PASS (Windows Boot Manager ran %u s: text %u, GOP modes %u, images %u, EBS %u; "
++                 "end: %s)",
++                 wbm_alive_ms / 1000, rec.text_writes, rec.gop_set_modes, rec.images_after_boot,
++                 rec.ebs_signaled, status == 2 ? "guest reset" : "guest shutdown");
++        dxe_finish_wbm(msg, rec.ebs_signaled != 0, &rec);
++    }
++
++    if (dxe_deadline_hit) {
++        /* A BDS-smoke firmware stops at 0x40 when BDS never boots the app. */
++        snprintf(msg, sizeof(msg), "FAIL (60 s deadline at DXE stage 0x%lx%s)", rec.stage,
++                 rec.stage >= 0x60 && rec.stage <= 0x61 ? "; EBS smoke: before or inside ExitBootServices" :
++                 rec.stage == 0x62 ? "; EBS smoke: in runtime services after ExitBootServices" :
++                 rec.stage == 0x63 ? "; EBS smoke: inside SetVirtualAddressMap" :
++                 rec.stage >= 0x64 && rec.stage <= 0x65 ? "; EBS smoke: in runtime services after SVAM" :
++                 rec.stage == DXE_STAGE_TIMER && rdk_profile ?
++                     "; RAM disk smoke: BOOTAA64.EFI never started" :
++                 rec.stage == DXE_STAGE_TIMER ? "; BDS smoke: app never started" :
++                 rec.stage >= DXE_STAGE_APP_ENTRY && rec.stage < DXE_STAGE_PASS ?
++                     "; inside the BDS smoke app" : "");
++        dxe_finish(msg, true);
++    }
++    if (status != 1) {
++        snprintf(msg, sizeof(msg), "FAIL (guest exit %d at DXE stage 0x%lx)", status, rec.stage);
++        dxe_finish(msg, true);
++    }
++    if (rec.stage != DXE_STAGE_PASS || !rec.timer_ticks) {
++        snprintf(msg, sizeof(msg), "FAIL (DXE stage 0x%lx)", rec.stage);
++        dxe_finish(msg, true);
++    }
++    if (rec.width != cur_boot_args.video.width || rec.height != cur_boot_args.video.height) {
++        snprintf(msg, sizeof(msg), "FAIL (GOP %ux%u does not match panel %lux%lu)", rec.width,
++                 rec.height, cur_boot_args.video.width, cur_boot_args.video.height);
++        dxe_finish(msg, true);
++    }
++
++    if (ebs_profile) {
++        if (!ebs) {
++            dxe_finish("FAIL (EBS smoke: BOOTAA64.EFI never ran; another image finished)", true);
++        }
++        if (rec.ebs_failures) {
++            snprintf(msg, sizeof(msg), "FAIL (EBS smoke checks 0x%lx, exit status 0x%lx after %u)",
++                     rec.ebs_failures, rec.st_exit, rec.ebs_attempts);
++            dxe_finish(msg, true);
++        }
++        snprintf(msg, sizeof(msg),
++                 "PASS (ExitBootServices after %u, runtime GetTime/SVAM/GetTime, %u runtime ranges, "
++                 "off via %s, %lu ticks)",
++                 rec.ebs_attempts, rec.runtime_descriptors,
++                 rec.reset_via ? "PSCI" : "ResetSystem", rec.timer_ticks);
++        dxe_finish(msg, false);
++    }
++
++    if (rdk_profile) {
++        if (!rdk) {
++            dxe_finish("FAIL (RAM disk smoke: BOOTAA64.EFI never ran; another image finished)",
++                       true);
++        }
++        if (rec.rdk_failures || rec.bds_failures) {
++            snprintf(msg, sizeof(msg), "FAIL (RAM disk checks 0x%lx, app service checks 0x%lx)",
++                     rec.rdk_failures, rec.bds_failures);
++            dxe_finish(msg, true);
++        }
++        snprintf(msg, sizeof(msg),
++                 "PASS (RAM disk %luMiB -> GPT -> FAT32 -> BOOTAA64.EFI %u B, %lu ticks, "
++                 "memmap %u, ACPI %u, BlockIo %u, FS %u)",
++                 rec.rdk_size >> 20, rec.boot_file_size, rec.timer_ticks, rec.memmap_entries,
++                 rec.acpi_tables, rec.block_io_handles, rec.fs_handles);
++        dxe_finish(msg, false);
++    }
++
++    if (bds) {
++        if (rec.bds_failures) {
++            snprintf(msg, sizeof(msg), "FAIL (BDS smoke app checks 0x%lx)", rec.bds_failures);
++            dxe_finish(msg, true);
++        }
++        snprintf(msg, sizeof(msg),
++                 "PASS (BDS -> EFI app, %lu timer ticks, memmap %u, %luMiB free, ACPI %u tables, "
++                 "BlockIo %u, FS %u)",
++                 rec.timer_ticks, rec.memmap_entries, rec.conventional_pages / 256,
++                 rec.acpi_tables, rec.block_io_handles, rec.fs_handles);
++        dxe_finish(msg, false);
++    }
++
++    snprintf(msg, sizeof(msg), "PASS (DXE core, UEFI console %ux%u, %lu timer ticks)", rec.width,
++             rec.height, rec.timer_ticks);
++    dxe_finish(msg, false);
++}
+diff --git a/src/hv/windows/hv_j715_mu_dxe_smoke.h b/src/hv/windows/hv_j715_mu_dxe_smoke.h
+new file mode 100644
+index 00000000..dfffd88a
+--- /dev/null
++++ b/src/hv/windows/hv_j715_mu_dxe_smoke.h
+@@ -0,0 +1,30 @@
++/* SPDX-License-Identifier: MIT */
++#ifndef HV_J715_MU_DXE_SMOKE_H
++#define HV_J715_MU_DXE_SMOKE_H
++
++#include "types.h"
++
++struct exc_info;
++
++void hv_j715_mu_dxe_smoke_run(void) __attribute__((noreturn));
++bool hv_j715_try_chainload_stage2(void);
++bool hv_j715_mu_dxe_smoke_active(void);
++bool hv_j715_mu_dxe_smoke_winpe_active(void);
++bool hv_j715_mu_dxe_smoke_in_ram(u64 base, u64 size);
++bool hv_j715_mu_dxe_smoke_should_exit(void);
++void hv_j715_mu_dxe_smoke_sample(u64 pc, u64 lr);
++bool hv_j715_wbm_install_pmu_vector(u64 base, u64 size);
++bool hv_j715_winload_vbar_write(u64 value);
++void hv_j715_winload_restore_vbar_trap(void);
++bool hv_j715_kernel_fault_captured(void);
++void hv_j715_stop_after_kernel_fault(void);
++void hv_j715_wbm_print_pmu(void);
++void hv_j715_kernel_pmu_counts(u64 *emulated, u64 *forwarded);
++void hv_j715_mu_dxe_smoke_overlay(u64 cpu_mask, int exit_reason);
++void hv_j715_mu_dxe_smoke_overlay_step(const char *step, int cpu);
++void hv_j715_mu_dxe_smoke_record_proxy_trap(const struct exc_info *ctx, u32 reason, u32 type);
++void hv_j715_mu_dxe_smoke_capture_bugcheck(void);
++void hv_j715_mu_dxe_smoke_capture_reset_stack(u64 fp, u64 lr);
++void hv_j715_print_percpu_telemetry(void);
++
++#endif
+diff --git a/src/hv/windows/hv_platform.c b/src/hv/windows/hv_platform.c
+index 2475721a..ea3df3c7 100644
+--- a/src/hv/windows/hv_platform.c
++++ b/src/hv/windows/hv_platform.c
+@@ -186,6 +186,40 @@ static const struct hv_soc_caps hv_soc_caps_table[] = {
+         .map_el2_adt_alias = true,
+         .preferred_tick_cpu = -1,
+     },
++    {
++        /*
++         * T8132 (M4). Same as the generic default except for the
++         * stray-vtimer quiesce: exception_initialize() leaves CNTV_CTL_EL02
++         * = ENABLE|IMASK with an expired CVAL, and Mu never programs CNTV,
++         * so the native-AIC Mu timer path reflects that expired CNTV into
++         * Mu's CNTV software IRQ on every exit (~126k/s on the J715 DXE
++         * smoke).  See hv_t8152_quiesce_guest_vtimer().
++         * J715 also supports the board-specific MTP handoff.
++         */
++        .chip_id = T8132,
++        .board_id = 0x2e,
++        .name = "T8132 J715",
++        .quiesce_guest_vtimer = true,
++        .soft_gic_cpuif = true,
++        .supports_mtp_handoff = true,
++        .gic_timer_p_ppi = 17,
++        .gic_timer_v_ppi = 18,
++        .restore_hpm_irqs = true,
++        .map_el2_adt_alias = true,
++        .preferred_tick_cpu = -1,
++    },
++    {
++        .chip_id = T8132,
++        .board_id = 0,
++        .name = "T8132",
++        .quiesce_guest_vtimer = true,
++        .soft_gic_cpuif = true,
++        .gic_timer_p_ppi = 17,
++        .gic_timer_v_ppi = 18,
++        .restore_hpm_irqs = true,
++        .map_el2_adt_alias = true,
++        .preferred_tick_cpu = -1,
++    },
+     {
+         /* J804 (T8152) */
+         .chip_id = T8152,
+diff --git a/src/hv/windows/hv_psci.c b/src/hv/windows/hv_psci.c
+index 078a90a7..31201c9b 100644
+--- a/src/hv/windows/hv_psci.c
++++ b/src/hv/windows/hv_psci.c
+@@ -30,6 +30,9 @@
+ #include "guest_diag.h"
+ #include "hv_platform.h"
+ #include "hv_psci.h"
++#ifdef AURA_J715_MU_DXE_SMOKE
++#include "hv_j715_mu_dxe_smoke.h"
++#endif
+ #include "malloc.h"
+ #include "memory.h"
+ #include "pcie.h"
+@@ -1114,6 +1117,8 @@ int hv_psci_turn_on_cpu(uint64_t target_cpu, uint64_t entry_point, uint64_t cont
+         return PSCI_STATUS_INVALID_PARAMETERS;
+     if (!entry_point || (entry_point & 3) || !hv_pt_is_ram(entry_point))
+         return PSCI_STATUS_INVALID_ADDRESS;
++    if (cpu == (unsigned int)boot_cpu_idx)
++        return PSCI_STATUS_ALREADY_ON;
+     if (!smp_is_alive(cpu))
+         return PSCI_STATUS_INTERNAL_FAILURE;
+ 
+@@ -1460,6 +1465,9 @@ bool hv_handle_psci_smc(struct exc_info *ctx)
+             break;
+         case PSCI_SYSTEM_POWEROFF_FUNCTION_ID:
+         case PSCI_SYSTEM_RESET_FUNCTION_ID:
++#ifdef AURA_J715_MU_DXE_SMOKE
++            hv_j715_mu_dxe_smoke_capture_reset_stack(ctx->regs[29], ctx->regs[30]);
++#endif
+             hv_windows_system_exit(function_id == PSCI_SYSTEM_RESET_FUNCTION_ID);
+         default:
+             break;
+diff --git a/src/hv/windows/hv_vgic.c b/src/hv/windows/hv_vgic.c
+index a76443f7..c4083e45 100644
+--- a/src/hv/windows/hv_vgic.c
++++ b/src/hv/windows/hv_vgic.c
+@@ -67,7 +67,7 @@ static void hv_vgic_arm_device_delivery(u32 irq_num)
+ {
+     /* Twin-bug rule: every chip this carrier runs a native-AIC guest on. */
+     if (hv_vgic_aic_armed || irq_num < 32 ||
+-        (chip_id != T8142 && chip_id != T8152 && chip_id != T6030 &&
++        (chip_id != T8132 && chip_id != T8142 && chip_id != T8152 && chip_id != T6030 &&
+          chip_id != T6031 && chip_id != T6034))
+         return;
+ 
+@@ -1039,7 +1039,7 @@ static bool hv_vgic_t8152_redist_sgi_access(int cpu, u64 relative_addr, u64 *val
+ {
+     vgicv3_redistributor_sgi_region_t *sgi = &redistributors[cpu].sgi_region;
+ 
+-    if (chip_id != T8152 && chip_id != T8103 &&
++    if (chip_id != T8152 && chip_id != T8132 && chip_id != T8103 &&
+         !(hv_soc_caps_get()->supports_nv2 && hv_windows_soft_gic_trapall_enabled()))
+         return false;
+ 
+@@ -2379,6 +2379,16 @@ void hv_vgicv3_init(void)
+             its_base = ITS_BASE_42_BIT;
+             num_cpus = (u16)smp_cpu_count();
+             break;
++        case T8132:
++            /* Match T8132FamilyPkg GICD/GICR PCDs (0xf00000000 / 0xf10000000). */
++            dist_base = DIST_BASE_36_BIT;
++            redist_base = REDIST_BASE_36_BIT;
++            its_base = ITS_BASE_36_BIT;
++            num_cpus = hv_vgic_live_cpu_count();
++            if (num_cpus != (u16)smp_cpu_count())
++                printf("HV vGIC: sizing carrier to %u live CPUs (ADT reports %d)\n", num_cpus,
++                       smp_cpu_count());
++            break;
+         case T8142:
+             /* Match the T8142 Mu platform PCDs used by the M5 firmware. */
+             dist_base = DIST_BASE_36_BIT;
+diff --git a/src/hv/windows/mtp_handoff.c b/src/hv/windows/mtp_handoff.c
+index 8ad085be..ab98fc67 100644
+--- a/src/hv/windows/mtp_handoff.c
++++ b/src/hv/windows/mtp_handoff.c
+@@ -1,6 +1,6 @@
+ /* SPDX-License-Identifier: MIT */
+ /* Based on public aurora-silicon/m1n1 src/mtp_handoff.c at
+- * 69534d4899e20108d2c7a085565a7097509fa17f. J813-only, explicit and one-shot.
++ * 69534d4899e20108d2c7a085565a7097509fa17f. Explicit and one-shot.
+  * Windows owns DockChannel; Aura retains only the RTKit mailbox and DART.
+  */
+ #include "mtp_handoff.h"
+@@ -24,7 +24,7 @@
+ #define DOCK_PATH        "/arm-io/dockchannel-mtp"
+ #define MTP_STAGE_DVA    0x1800000ULL
+ #define MTP_STAGE_SIZE   0x100000ULL
+-#define MTP_RESERVE_SIZE 0x200000ULL
++#define MTP_RESERVE_SIZE HV_MTP_RESERVE_SIZE
+ #define MTP_TIMEOUT      (3 * USEC_PER_SEC)
+ #define DART_PROTECT     0x200
+ #define DART_ENABLE      0xc00
+@@ -62,6 +62,26 @@ struct mtp_board_profile {
+ };
+ 
+ static const struct mtp_board_profile mtp_boards[] = {
++    {
++        .name = "J715",
++        .model = "Mac16,13",
++        .model_len = sizeof("Mac16,13"),
++        .chip_id = T8132,
++        .board_id = 0x2e,
++        .dart_sid = 0,
++        .stage_pa = HV_MTP_J715_STAGE_PA,
++        .sram_base = 0x394c00000ULL,
++        .sram_size = 0x100000ULL,
++        .dock_irq = 0x394b14000ULL,
++        .dock_cfg = 0x394b30000ULL,
++        .dock_data = 0x394b34000ULL,
++        .dart_base = 0x394800000ULL,
++        .dart_size = 0xc000,
++        .dapf_base = 0x394810000ULL,
++        .dapf_size = 0x4000,
++        .mtp_base = 0x394600000ULL,
++        .mtp_size = 0x88000,
++    },
+     {
+         .name = "J813",
+         .model = "Mac17,3",
+@@ -403,7 +423,9 @@ bool hv_windows_mtp_prepare(void)
+     }
+     mtp.owned = true;
+     printf("mtp-handoff: phase4 DAPF and DART setup\n");
+-    if (dapf_init(DART_PATH, 1) < 0 || !power(DART_PATH) || exc_count != before)
++    int dapf_status = b->chip_id == T8132 ? dapf_init_t8132_halted(DART_PATH, 1)
++                                          : dapf_init(DART_PATH, 1);
++    if (dapf_status < 0 || !power(DART_PATH) || exc_count != before)
+         goto fail;
+     mtp.dart = dart_init_adt(DART_PATH, 0, sid, false);
+     if (!mtp.dart || dart_is_locked(mtp.dart) || exc_count != before ||
+@@ -482,6 +504,8 @@ fail:
+     return false;
+ }
+ 
++static u64 mtp_poll_count;
++
+ void hv_windows_mtp_poll(void)
+ {
+     if (!__atomic_load_n(&mtp.ready, __ATOMIC_ACQUIRE) || !mtp.rtkit)
+@@ -493,6 +517,7 @@ void hv_windows_mtp_poll(void)
+         return;
+     if (now >= __atomic_load_n(&mtp.next_poll, __ATOMIC_RELAXED)) {
+         __atomic_store_n(&mtp.next_poll, now + mrs(CNTFRQ_EL0) / 100, __ATOMIC_RELAXED);
++        __atomic_add_fetch(&mtp_poll_count, 1, __ATOMIC_RELAXED);
+         if (rtkit_service_quiet(mtp.rtkit, 4) < 0) {
+             __atomic_store_n(&mtp.ready, false, __ATOMIC_RELEASE);
+             __atomic_store_n(&mtp.failed, true, __ATOMIC_RELEASE);
+@@ -501,6 +526,19 @@ void hv_windows_mtp_poll(void)
+     __atomic_store_n(&mtp.busy, 0, __ATOMIC_RELEASE);
+ }
+ 
++void hv_windows_mtp_diag(struct hv_windows_mtp_diag_info *out)
++{
++    memset(out, 0, sizeof(*out));
++    out->ready = __atomic_load_n(&mtp.ready, __ATOMIC_ACQUIRE);
++    out->failed = __atomic_load_n(&mtp.failed, __ATOMIC_ACQUIRE);
++    out->polls = __atomic_load_n(&mtp_poll_count, __ATOMIC_RELAXED);
++    if (out->ready && mtp.board) {
++        out->rx_count = read32(mtp.board->dock_data + 0x2c);
++        out->irq_mask = read32(mtp.board->dock_irq + 0x0);
++        out->irq_flag = read32(mtp.board->dock_irq + 0x4);
++    }
++}
++
+ void hv_windows_mtp_report(void)
+ {
+     if (__atomic_load_n(&mtp.failed, __ATOMIC_ACQUIRE) && hv_windows_mtp_enabled()) {
+diff --git a/src/hv/windows/mtp_handoff.h b/src/hv/windows/mtp_handoff.h
+index cb53cfbb..c447a8c2 100644
+--- a/src/hv/windows/mtp_handoff.h
++++ b/src/hv/windows/mtp_handoff.h
+@@ -4,10 +4,24 @@
+ 
+ #include "types.h"
+ 
++#define HV_MTP_J715_STAGE_PA 0x10120000000ULL
++#define HV_MTP_RESERVE_SIZE  0x200000ULL
++
+ bool hv_windows_mtp_prepare(void);
+ bool hv_windows_mtp_map_guest(void);
+ bool hv_windows_mtp_stop(void);
+ void hv_windows_mtp_poll(void);
+ void hv_windows_mtp_report(void);
+ 
++struct hv_windows_mtp_diag_info {
++    bool ready;
++    bool failed;
++    u32 rx_count;
++    u32 irq_mask;
++    u32 irq_flag;
++    u64 polls;
++};
++
++void hv_windows_mtp_diag(struct hv_windows_mtp_diag_info *out);
++
+ #endif
+diff --git a/src/main.c b/src/main.c
+index e7237b84..db86d440 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -24,6 +24,9 @@
+ #ifdef AURA_J715_MU_SMOKE
+ #include "hv/windows/hv_j715_mu_smoke.h"
+ #endif
++#ifdef AURA_J715_MU_DXE_SMOKE
++#include "hv/windows/hv_j715_mu_dxe_smoke.h"
++#endif
+ #include "t8152_board.h"
+ #include "kboot.h"
+ #include "malloc.h"
+@@ -597,6 +600,11 @@ void aura_main(void)
+ #endif
+ #ifdef AURA_J715_MU_SMOKE
+     hv_j715_mu_smoke_run();
++#endif
++#ifdef AURA_J715_MU_DXE_SMOKE
++    if (hv_j715_try_chainload_stage2())
++        goto next_stage;
++    hv_j715_mu_dxe_smoke_run();
+ #endif
+     cpufreq_fixup();
+ #endif
+diff --git a/tests/e2e/windows_mtp_host.c b/tests/e2e/windows_mtp_host.c
+index c1e128a5..42d73b6d 100644
+--- a/tests/e2e/windows_mtp_host.c
++++ b/tests/e2e/windows_mtp_host.c
+@@ -24,6 +24,7 @@
+ typedef uint8_t u8; typedef uint32_t u32; typedef uint64_t u64;
+ #define BIT(x) (1ULL << (x))
+ #define ARRAY_SIZE(x) (sizeof(x) / sizeof((x)[0]))
++#define T8132 0x8132
+ #define T8142 0x8142
+ #define SZ_16K 16384
+ #define SZ_32M (32ULL << 20)
+@@ -48,6 +49,7 @@ static iova_domain_t iova_obj; static rtkit_dev_t rtkit_obj;
+ static const char *scenario;
+ static bool is(const char *name) { return !strcmp(scenario, name); }
+ static unsigned reads, writes, starts, stops, maps, grants, polls, power_checks, translations, aborts;
++static unsigned halted_dapf_calls;
+ static bool running, mapped, pool, sram, early, cleaned, prepared_power;
+ static u64 clock_us;
+ static u32 tcr, ttbr, enable, tlbi;
+@@ -105,6 +107,11 @@ static int dapf_init(const char *path, int index) {
+     assert(!strcmp(path,"/arm-io/dart-mtp") && index == 1);
+     return is("dapf") ? -1 : 0;
+ }
++static int dapf_init_t8132_halted(const char *path, int index) {
++    assert(!running);
++    ++halted_dapf_calls;
++    return dapf_init(path, index);
++}
+ static dart_dev_t *dart_init_adt(const char *path, int index, int sid, bool keep) {
+     assert(!strcmp(path,"/arm-io/dart-mtp") && !index && !sid && !keep);
+     if (is("dart-allocation")) return NULL;
+@@ -186,7 +193,12 @@ bool adt_is_compatible(const void *tree, int node, const char *value) {
+ const void *adt_getprop(const void *tree, int node, const char *name, u32 *length) {
+     (void)tree; static u32 value; static u64 segments[12]; static u64 allocation[2];
+     if(length) *length=4;
+-    if(node==0 && !strcmp(name,"model")) { if(length) *length=8; return is("model") ? "Mac00,0" : "Mac17,3"; }
++    if(node==0 && !strcmp(name,"model")) {
++        const char *model = is("model") ? "Mac00,0" : chip_id == T8132 ? "Mac16,13" : "Mac17,3";
++        if (length)
++            *length = strlen(model) + 1;
++        return model;
++    }
+     if(node==1 && !strcmp(name,"chip-id")) value=chip_id;
+     else if(node==1 && !strcmp(name,"board-id")) value=board_id;
+     else if(node==4 && !strcmp(name,"reg")) value=is("sid") ? 1 : 0;
+@@ -226,6 +238,10 @@ int main(int argc, char **argv) {
+     assert(argc==2); scenario=argv[1]; memset(staging,0xaa,sizeof(staging));
+     if(is("chip")) chip_id=0x8112;
+     if(is("board")) board_id=0x25;
++    if (is("j715-success") || is("j715-wrong-board")) {
++        chip_id = T8132;
++        board_id = is("j715-success") ? 0x2e : 0x2c;
++    }
+     if(is("ram-outside")) cur_boot_args.mem_size=0x1000000;
+     if(is("adt-overlap")) cur_boot_args.devtree=(void *)0x10020000000ULL;
+     if(is("running")) running=true;
+@@ -234,10 +250,12 @@ int main(int argc, char **argv) {
+     if(is("bypass")) tcr=2;
+     if(is("tlbi-busy")) tlbi=BIT(31);
+     bool result=hv_windows_mtp_prepare();
++    assert(halted_dapf_calls == (unsigned)is("j715-success"));
+     if(is("disabled")) {
+         assert(result && !reads && !writes && !maps && !starts);
+         hv_windows_mtp_poll(); hv_windows_mtp_report(); assert(hv_windows_mtp_stop());
+-    } else if(is("success") || is("runtime-fail") || is("stop-fail") || is("final-map")) {
++    } else if(is("success") || is("j715-success") || is("runtime-fail") || is("stop-fail") ||
++              is("final-map")) {
+         assert(result && maps==1 && starts==1 && translations==64 && grants==1 && exc_guard==GUARD_OFF);
+         assert(!hv_windows_mtp_prepare());
+         if(is("final-map")) assert(!hv_windows_mtp_map_guest());
+diff --git a/tests/windows_pmu_assist/e2e.c b/tests/windows_pmu_assist/e2e.c
+index bc0d8413..51acddea 100644
+--- a/tests/windows_pmu_assist/e2e.c
++++ b/tests/windows_pmu_assist/e2e.c
+@@ -10,7 +10,7 @@ static void trace(const char *name,u64 value,const struct exc_info *c){printf("T
+ static void dispatch_equal(u32 insn,u64 input){
+  reset_effects();u64 actual=0xdeadbeefcafef00dULL;bool got=hv_handle_t8142_sysreg_assist(insn,input,&actual);u64 reads=clock_reads,gics=gic_calls,gen=generic_entries,carrier=carrier_x18;u32 p=pending,a=active,ack=ack_count,eoi=eoi_count;
+  need(gen==((EXPECT_FAST&&eligible(insn))?0:1),"exact fast-branch admission");
+- reset_effects();u64 expected=0xdeadbeefcafef00dULL;bool want=hv_t8142_sysreg_assist_impl(insn,input,&expected,false);
++ reset_effects();u64 expected=0xdeadbeefcafef00dULL;bool want=hv_t8142_sysreg_assist_impl(insn,input,&expected,false,false);
+  need(got==want&&actual==expected,"generic result/output equivalence");need(reads==clock_reads&&gics==gic_calls&&p==pending&&a==active&&ack==ack_count&&eoi==eoi_count&&carrier==carrier_x18,"generic side-effect equivalence");
+ }
+ int main(void){
+diff --git a/tests/windows_pmu_assist/run.py b/tests/windows_pmu_assist/run.py
+index 96de9c93..c7916848 100644
+--- a/tests/windows_pmu_assist/run.py
++++ b/tests/windows_pmu_assist/run.py
+@@ -42,7 +42,7 @@ def main():
+  before={str(p):sha(p) for p in inputs};receipt={'scope':'Actual extracted clock, software PMU, generic/wrapper, indexed-site, pending-UNDEF and trampoline bodies; one E2E-only generic-entry observer. Hardware registers/translation/GIC carrier are modeled; complete GIC and surrounding production bodies remain source-pinned. No hardware or elapsed-speed claim.','source_sha256':before,'function_sha256':extracted,'compiler':{'path':str(cc),'sha256':sha(cc),'sdk':sdk},'expect_fast':a.expect_fast,'mutations':[],'commands':[]}
+  mutations=[]
+  if a.expect_fast:
+-  patterns=[('wrong-register-mask','instruction & 0xffffffe0U','instruction & 0xffffff00U'),('missing-chip-guard','chip_id == T8142 &&','true &&'),('missing-feature-guard','!cpu_features->apple_sysregs_unlocked &&','true &&'),('raw-unscaled-clock','u64 value = hv_host_counter();','u64 value = mrs(SYS_IMP_APL_CNTVCT_ALIAS_EL0);'),('wrong-output','*output = value;','*output = value + 1;'),('missing-fallback','return hv_t8142_sysreg_assist_impl(instruction, input, output, false);','return false;'),('lost-lr-write','&& rt < 31) /* MRS Xt, sysreg */','&& rt < 30) /* MRS Xt, sysreg */'),('uninitialized-generic-scratch','u64 regs[32] = {0};','u64 regs[32];'),('wrong-pending-return','ctx->elr = fault_pc + 4;','ctx->elr = fault_pc + 8;')]
++  patterns=[('wrong-register-mask','instruction & 0xffffffe0U','instruction & 0xffffff00U'),('missing-chip-guard','chip_id == T8142 &&','true &&'),('missing-feature-guard','!cpu_features->apple_sysregs_unlocked &&','true &&'),('raw-unscaled-clock','u64 value = hv_host_counter();','u64 value = mrs(SYS_IMP_APL_CNTVCT_ALIAS_EL0);'),('wrong-output','*output = value;','*output = value + 1;'),('missing-fallback','return hv_t8142_sysreg_assist_impl(instruction, input, output, false, false);','return false;'),('lost-lr-write','&& rt < 31) /* MRS Xt, sysreg */','&& rt < 30) /* MRS Xt, sysreg */'),('uninitialized-generic-scratch','u64 regs[32] = {0};','u64 regs[32];'),('wrong-pending-return','ctx->elr = fault_pc + 4;','ctx->elr = fault_pc + 8;')]
+   for name,old,new in patterns:
+    assert old in code,name;mutations.append((name,code.replace(old,new,1)))
+  for name,text in [('actual',code)]+mutations:
+diff --git a/tools/pack_j715_mu_smoke.py b/tools/pack_j715_mu_smoke.py
+index f1256c46..01e4c196 100644
+--- a/tools/pack_j715_mu_smoke.py
++++ b/tools/pack_j715_mu_smoke.py
+@@ -1,6 +1,6 @@
+ #!/usr/bin/env python3
+ # SPDX-License-Identifier: MIT
+-"""Pack a raw Aura image + gzip-compressed J715 Mu PrePi FD into a Mach-O boot object."""
++"""Pack a raw Aura image + gzip-compressed J715 Mu FD (PrePi or DXE smoke) into a Mach-O boot object."""
+ 
+ import argparse
+ import gzip
+@@ -9,17 +9,24 @@ import struct
+ import subprocess
+ import sys
+ import tempfile
++import zlib
+ from pathlib import Path
+ 
+ FD_RESERVATION = 0x1E00000
+ CHECKPOINT_MAGIC = b"AURORAMU" + bytes(8)
+-PAYLOAD_MAGIC = int.from_bytes(b"J715MUP1", "little")
++PAYLOAD_MAGICS = {
++    "prepi": int.from_bytes(b"J715MUP1", "little"),  # J715_MU_SMOKE=1
++    "dxe": int.from_bytes(b"J715MUD1", "little"),  # J715_MU_DXE_SMOKE=1
++}
+ PAYLOAD_HDR_FMT = "<QIIQ32s"
++WINPE_PAYLOAD_MAGIC = int.from_bytes(b"J715MUD2", "little")
++RAMDISK_HEADER = struct.Struct("<8sIIQII")
++RAMDISK_HEADER_SIZE = 4096
+ LOAD_HEADER_OFFSET = 0x808
+ LOAD_HEADER_MAGIC = b"AURALOAD"
+ 
+ 
+-def build_payload_record(fd_bytes: bytes) -> bytes:
++def build_payload_record(fd_bytes: bytes, mode: str = "prepi", *, winpe: bool = False) -> bytes:
+     if (
+         len(fd_bytes) < 0x8000
+         or len(fd_bytes) > FD_RESERVATION
+@@ -35,7 +42,7 @@ def build_payload_record(fd_bytes: bytes) -> bytes:
+     gz_bytes = gzip.compress(fd_bytes, compresslevel=9, mtime=0)
+     hdr = struct.pack(
+         PAYLOAD_HDR_FMT,
+-        PAYLOAD_MAGIC,
++        WINPE_PAYLOAD_MAGIC if winpe else PAYLOAD_MAGICS[mode],
+         len(fd_bytes),
+         len(gz_bytes),
+         ckpt_offset,
+@@ -44,12 +51,60 @@ def build_payload_record(fd_bytes: bytes) -> bytes:
+     return hdr + gz_bytes
+ 
+ 
++def append_ramdisk(output, header_path: Path, image_path: Path) -> None:
++    header = header_path.read_bytes()
++    if len(header) != RAMDISK_HEADER_SIZE:
++        raise SystemExit("pack_j715_mu_smoke: invalid NTASIRDK header length")
++    magic, version, header_size, image_size, expected_crc, header_crc = RAMDISK_HEADER.unpack_from(
++        header
++    )
++    if (
++        (magic, version, header_size) != (b"NTASIRDK", 2, RAMDISK_HEADER_SIZE)
++        or not 0 < image_size <= 0x40000000
++        or image_size % 512
++        or image_size != image_path.stat().st_size
++        or zlib.crc32(header[: RAMDISK_HEADER.size - 4]) != header_crc
++    ):
++        raise SystemExit("pack_j715_mu_smoke: invalid NTASIRDK metadata")
++
++    output.write(header)
++    crc, copied = 0, 0
++    with image_path.open("rb") as image:
++        while chunk := image.read(8 << 20):
++            output.write(chunk)
++            crc = zlib.crc32(chunk, crc)
++            copied += len(chunk)
++    if copied != image_size or crc != expected_crc:
++        raise SystemExit("pack_j715_mu_smoke: NTASIRDK image checksum or length mismatch")
++
++
+ def main():
+     parser = argparse.ArgumentParser(description=__doc__)
+     parser.add_argument("aura_raw", type=Path, help="raw Aura binary (e.g. build/aura.bin)")
+     parser.add_argument("mu_fd", type=Path, help="J715 Mu PrePi FD image")
+     parser.add_argument("output_macho", type=Path, help="output Mach-O boot object")
++    parser.add_argument(
++        "--mode",
++        choices=sorted(PAYLOAD_MAGICS),
++        default="prepi",
++        help="payload record type; must match the Aura build flag",
++    )
++    parser.add_argument("--ramdisk-header", type=Path, help="NTASIRDK version 2 header")
++    parser.add_argument("--ramdisk", type=Path, help="WinPE disk image")
++    parser.add_argument(
++        "--nvme-winpe",
++        action="store_true",
++        help="Stage-1 WinPE image without embedded RAM disk (loads J715WINPE from NVMe)",
++    )
+     args = parser.parse_args()
++    appended_winpe = args.ramdisk is not None
++    if appended_winpe != (args.ramdisk_header is not None):
++        parser.error("Embedded WinPE requires both --ramdisk-header and --ramdisk")
++    if appended_winpe and args.nvme_winpe:
++        parser.error("--nvme-winpe cannot be combined with --ramdisk")
++    winpe = appended_winpe or args.nvme_winpe
++    if winpe and args.mode != "dxe":
++        parser.error("WinPE requires --mode dxe")
+ 
+     raw = args.aura_raw.read_bytes()
+     if raw[LOAD_HEADER_OFFSET : LOAD_HEADER_OFFSET + 8] != LOAD_HEADER_MAGIC:
+@@ -61,23 +116,20 @@ def main():
+         )
+ 
+     fd_bytes = args.mu_fd.read_bytes()
+-    record = build_payload_record(fd_bytes)
+-    combined = raw + record
++    record = build_payload_record(fd_bytes, args.mode, winpe=winpe)
+ 
+     macho_tool = Path(__file__).resolve().parent / "macho_boot_object.py"
+-    with tempfile.NamedTemporaryFile(
+-        prefix=".aura-mu-combined.", dir=args.output_macho.parent, delete=False
+-    ) as tmp:
+-        tmp_path = Path(tmp.name)
+-        tmp.write(combined)
+-
+-    try:
++    with tempfile.TemporaryDirectory(prefix=".aura-mu-", dir=args.output_macho.parent) as temp:
++        tmp_path = Path(temp) / "combined.bin"
++        with tmp_path.open("wb") as tmp:
++            tmp.write(raw)
++            tmp.write(record)
++            if appended_winpe:
++                append_ramdisk(tmp, args.ramdisk_header, args.ramdisk)
+         subprocess.run(
+             [sys.executable, str(macho_tool), str(tmp_path), str(args.output_macho)],
+             check=True,
+         )
+-    finally:
+-        tmp_path.unlink(missing_ok=True)
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/tools/windows_mtp_e2e.py b/tools/windows_mtp_e2e.py
+index 661bde7c..48edbafa 100644
+--- a/tools/windows_mtp_e2e.py
++++ b/tools/windows_mtp_e2e.py
+@@ -8,7 +8,7 @@ import shutil
+ import subprocess
+ 
+ ROOT = Path(__file__).resolve().parents[1]
+-CASES = """disabled success chip board model sid mapper compatible data-reg
++CASES = """disabled success j715-success j715-wrong-board chip board model sid mapper compatible data-reg
+ segment-size segment-overflow segment-alias gates-size ram-outside heap-overlap
+ adt-overlap firmware-overlap power-fail power-inactive asc-allocation running locked
+ active-root active-stream bypass tlbi-busy mmio-fault dapf dart-allocation
+@@ -55,7 +55,7 @@ def main():
+             if expected:
+                 assert expected in result.stdout, (case, result.stdout)
+                 assert "failed; allocations retained" in result.stdout
+-            if case in {"success", "runtime-fail", "stop-fail", "final-map"}:
++            if case in {"success", "j715-success", "runtime-fail", "stop-fail", "final-map"}:
+                 assert "phase7 notifications app=2 debug=1 oslog=3" in result.stdout
+             report["cases"].append(case)
+         report["result"] = "passed"
