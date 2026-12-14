@@ -17,7 +17,7 @@ Native **Windows 11 Pro ARM64 (`26300`) Desktop** running on a physical **15-inc
 | **Zero-Recovery Chainloader** | **Hardware-Verified** | 4.6 MiB Stage-1 (`AuraMuChainloader`) enrolled once on `Aura Lab`; Stage-2 (`j715-mu-stage2.bin`) updated from macOS in **0.02 s** via `scripts/update-stage2.sh` without ever entering Recovery again. |
 | **10 GiB Guest RAM** | **Built in `v1.0`** | Expanded carveout-free guest window `[0x10140000000, 0x103c0000000)` (`0x280000000`, 10 GiB, with 450 MiB margin below `region-id-4` at `0x103dc168000`) + automatic 3 GiB fallback. |
 | **Keyboard Backlight (`KBL0`) & Battery (`BAT0` + `SMCG`)** | **Built in `v1.0`** | J715-exact `KBL.asl` (`FPWM1` @ `0x3AD044000`, `PS_FPWM1` @ `0x380700278`), `SMCG.asl` (`SMC` @ `0x38C600000`, 1 MiB SRAM @ `0x38DE00000`), and `BAT0` (`NTAS0053`), plus compiled `AppleKbdBacklight`, `AppleSmcGpio`, `AppleSmcBattery`. |
-| **Wi-Fi (`bcm4387`)** | **Drivers Built / Aura PCIe Next** | `AppleBcmWifi`, `AppleDart`, and `ApplePcie` compiled for ARM64 (`NTASI_ENABLE_WIRELESS_DART_HANDOFF=1`); `T8132` `apcie` + `dart-apcie0` link-training handoff in Aura is the next milestone. |
+| **Wi-Fi (`BCM4388` / `PCI\VEN_14E4&DEV_4434`)** | **Hardware-Verified** | `AppleBcmWifi.sys` **`0.149.4.0`** (`WiFiCx 1.2` / `NetAdapterCx 2.5` / `KMDF 1.33`) running live on physical J715 Windows 11 Pro ARM64 (`Started`, scanning & connecting to networks). Includes idle `DOT11_RESET` fix, `WDI_INDICATION_RADIO_STATUS` payload fix, M3-before-submit `WDI_TASK_SCAN` ordering, `escan` diagnostics, and clean PE `0x4160` ARM64 driver linking. |
 
 ---
 
@@ -44,6 +44,7 @@ iBoot (Aura Lab, 4.6 MiB Stage-1 Mach-O — enrolled once in Recovery)
 - [`patches/aura-j715-m4.patch`](patches/aura-j715-m4.patch) — All J715 (M4/T8132) patches on top of Aura (`3d1cf5ed`, branch [`mamoika/aura@j715-winpe-bringup`](https://github.com/mamoika/aura/tree/j715-winpe-bringup)).
 - [`patches/mu-j715-m4.patch`](patches/mu-j715-m4.patch) — All J715 (M4/T8132) patches on top of Project Mu (`343a605`, branch [`mamoika/mu@j715-winpe-bringup`](https://github.com/mamoika/mu/tree/j715-winpe-bringup)).
 - [`patches/glass-j715-applemtphid-0.2.13.1.patch`](patches/glass-j715-applemtphid-0.2.13.1.patch) — `AppleMtpHid 0.2.13.1` high-precision interrupt timing (`KeQueryInterruptTimePrecise`) patch on top of Glass (`b6b0cecc`, hardware-verified on J715).
+- [`patches/glass-j715-applebcmwifi-0.149.4.0.patch`](patches/glass-j715-applebcmwifi-0.149.4.0.patch) — `AppleBcmWifi 0.149.4.0` Wi-Fi (`BCM4388`, `PCI\VEN_14E4&DEV_4434`) reset, radio-status, scan M3/M4 ordering, and `escan` telemetry patch on top of Glass (`b6b0cecc`, hardware-verified on J715).
 - [`scripts/preflight-aura-lab.sh`](scripts/preflight-aura-lab.sh) — One-time Stage-1 (`AuraMuChainloader`) installation helper for `Aura Lab`.
 - [`scripts/update-stage2.sh`](scripts/update-stage2.sh) — 0.02 s zero-Recovery Stage-2 flasher from macOS to the lab partition (`+2.0 GiB` offset, without touching macOS, Preboot, or Recovery).
 - [`docs/j715-hardware-and-bringup.md`](docs/j715-hardware-and-bringup.md) — Hardware register map, iBoot carveout notes, partition layout, and build instructions.

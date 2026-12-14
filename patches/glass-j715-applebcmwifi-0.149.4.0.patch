@@ -1,0 +1,519 @@
+diff --git a/drivers/AppleBcmWifi/AppleBcmWifi.c b/drivers/AppleBcmWifi/AppleBcmWifi.c
+index bab0987f..d3156b65 100644
+--- a/drivers/AppleBcmWifi/AppleBcmWifi.c
++++ b/drivers/AppleBcmWifi/AppleBcmWifi.c
+@@ -1815,6 +1815,19 @@ DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
+                            WDF_NO_OBJECT_ATTRIBUTES, &config, WDF_NO_HANDLE);
+ }
+ 
++static EVT_WIFI_DEVICE_CREATE_WIFIDIRECTDEVICE AppleBcmWifiEvtCreateWifiDirectDevice;
++
++static NTSTATUS
++AppleBcmWifiEvtCreateWifiDirectDevice(WDFDEVICE Device,
++                                       WIFIDIRECT_DEVICE_INIT *Init)
++{
++    UNREFERENCED_PARAMETER(Device);
++    UNREFERENCED_PARAMETER(Init);
++
++    /* Supply the WiFiCx callback for this station-only implementation. */
++    return STATUS_SUCCESS;
++}
++
+ NTSTATUS
+ AppleBcmWifiEvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
+ {
+@@ -1920,17 +1933,12 @@ AppleBcmWifiEvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
+ 
+     WIFI_DEVICE_CONFIG_INIT(&wifiConfig, WDI_VERSION_LATEST,
+                             AppleBcmWifiEvtSendCommand,
+-                            AppleBcmWifiEvtCreateAdapter, NULL);
++                            AppleBcmWifiEvtCreateAdapter,
++                            AppleBcmWifiEvtCreateWifiDirectDevice);
+     status = WifiDeviceInitialize(device, &wifiConfig);
+     if (!NT_SUCCESS(status)) {
+         WIFI_LOG(DPFLTR_ERROR_LEVEL, "WifiDeviceInitialize failed 0x%08lx\n",
+                 status);
+-        /*
+-         * The WiFiCx class extension refused this device. The overwhelmingly
+-         * likely cause is INF-side: a WiFiCx miniport must pull in the inbox
+-         * virtual WiFi bus with Include=netvwifibus.inf / Needs=VWiFiBus.*,
+-         * and without it the WLAN stack has no vwifibus PDO to build on.
+-         */
+         AppleBcmWifiRecordAddDeviceStep(
+             APPLE_BCM_WIFI_ADD_STEP_WIFI_DEVICE_INITIALIZE, status);
+         return status;
+@@ -4223,6 +4231,17 @@ AppleBcmWifiIndicateEvent(PAPPLE_BCM_WIFI_DEVICE_CONTEXT Context,
+         }
+         break;
+     case APPLE_BCM_WIFI_EVENT_ESCAN_RESULT:
++        {
++            struct apple_bcm_wifi_start_telemetry_v1 *t = &Context->StartTelemetry;
++            uint32_t partial = t->reserved_v76_pad & 0xffffu;
++            uint32_t term = (t->reserved_v76_pad >> 16) & 0xffu;
++            if (Event->status == APPLE_BCM_WIFI_E_STATUS_PARTIAL)
++                partial = (partial + 1u) & 0xffffu;
++            else
++                term = (term + 1u) & 0xffu;
++            t->reserved_v76_pad = partial | (term << 16) | ((Event->status & 0xffu) << 24);
++            InterlockedExchange(&Context->WdiTraceDirty, 1);
++        }
+         WIFI_LOG(DPFLTR_INFO_LEVEL,
+                 "firmware escan result event: status=%lu %lu byte(s) of scan "
+                 "data\n",
+diff --git a/drivers/AppleBcmWifi/AppleBcmWifi.inx b/drivers/AppleBcmWifi/AppleBcmWifi.inx
+index f80b9726..f5aea0e1 100644
+--- a/drivers/AppleBcmWifi/AppleBcmWifi.inx
++++ b/drivers/AppleBcmWifi/AppleBcmWifi.inx
+@@ -4,6 +4,7 @@
+ Signature = "$WINDOWS NT$"
+ Class = Net
+ ClassGuid = {4d36e972-e325-11ce-bfc1-08002be10318}
++Provider = %ProviderName%
+ ; Production contract:
+ ; - complete association from firmware events, then report ASSOCIATION_RESULT,
+ ;   link state, M3, and CONNECT_COMPLETE;
+@@ -11,7 +12,7 @@ ClassGuid = {4d36e972-e325-11ce-bfc1-08002be10318}
+ ; - synthesize association IEs only when firmware does not provide them;
+ ; - translate between Native Wi-Fi frames and firmware Ethernet frames;
+ ; - use one TX queue and serialize PTK/GTK firmware writes.
+-DriverVer = 08/20/2026,0.149.0.0
++DriverVer = 12/14/2026,0.149.4.0
+ CatalogFile = AppleBcmWifi.cat
+ PnpLockdown = 1
+ 
+@@ -32,42 +33,8 @@ AppleBcmWifi.sys = 1,,
+ %Bcm4387.DeviceDesc% = Physical_Install, PCI\VEN_14E4&DEV_4433
+ %Bcm4388.DeviceDesc% = Physical_Install, PCI\VEN_14E4&DEV_4434
+ 
+-; ---------------------------------------------------------------------------
+-; WiFiCx / vWiFi bus plumbing.
+-;
+-; This driver calls WifiDeviceInitConfig() and WifiDeviceInitialize() in
+-; EvtDeviceAdd, i.e. it is a WiFiCx client. Verified in the built image: it
+-; imports WdfVersionBindClass from WDFLDR.SYS and carries the wide class names
+-; "NetAdapterCx" (2.5) and "WifiCx" (1.2) alongside "KmdfLibrary" (1.33).
+-;
+-; A WiFiCx/WDI miniport does not stand alone -- it must pull in the virtual
+-; WiFi bus so the WLAN stack has the vwifibus PDO/filter to build its
+-; NativeWiFi and Wi-Fi Direct interfaces on. That is done with Include/Needs
+-; against the inbox netvwifibus.inf, and it was missing entirely from this
+-; INF, which matches the measurement: EvtDeviceAdd failed and
+-; EvtDevicePrepareHardware never ran, so no start telemetry was ever written.
+-;
+-; ANCHOR for the section names (not transcribed from documentation): the WDK
+-; on this build host ships the OneCoreUAP component manifest at
+-; CoreSystem/10.0.26100.0/arm64/OneCoreUAP.ias, whose line 148 reads
+-;
+-;   netvwifibus.inf,VWiFiBus:15,VWiFiBus.CopyFiles:1,VWiFiBus.PnPFilterRegistration:3
+-;
+-; i.e. the inbox netvwifibus.inf really does export [VWiFiBus] (referenced by
+-; 15 inbox INFs, with the CopyFiles/AddReg/Services/HW decorations all
+-; present -- the :15 bitmask) and [VWiFiBus.CopyFiles] (CopyFiles only, :1).
+-; Needs = VWiFiBus.CopyFiles in the install section and Needs =
+-; VWiFiBus.Services in the .Services section is the pairing those two entries
+-; describe.
+-;
+-; VWiFiBus.PnPFilterRegistration is deliberately NOT referenced here: only 3 of
+-; the 15 inbox consumers use it, this driver registers no PnP filter, and
+-; adding a Needs we do not satisfy would fail the install outright.
+-; ---------------------------------------------------------------------------
+-
++; WiFiCx uses NetAdapterCx for the station interface and Wi-Fi Direct roles.
+ [Physical_Install.NT]
+-Include = netvwifibus.inf
+-Needs = VWiFiBus.CopyFiles
+ CopyFiles = DriverCopyFiles
+ AddReg = NativeWifiNdiReg
+ Characteristics = 0x84
+@@ -86,8 +53,6 @@ NumberOfNetworkInterfaces = 1
+ AddReg = PhysicalTransportPolicy, Device_InterruptPolicy, Device_FirmwarePolicy
+ 
+ [Synthetic_Install.NT]
+-Include = netvwifibus.inf
+-Needs = VWiFiBus.CopyFiles
+ CopyFiles = DriverCopyFiles
+ AddReg = NativeWifiNdiReg
+ Characteristics = 0x84
+@@ -168,13 +133,9 @@ HKR,"Interrupt Management\Affinity Policy","DevicePolicy",0x00010001,3
+ AppleBcmWifi.sys
+ 
+ [Physical_Install.NT.Services]
+-Include = netvwifibus.inf
+-Needs = VWiFiBus.Services
+ AddService = AppleBcmWifi, %SPSVCINST_ASSOCSERVICE%, Service_Install
+ 
+ [Synthetic_Install.NT.Services]
+-Include = netvwifibus.inf
+-Needs = VWiFiBus.Services
+ AddService = AppleBcmWifi, %SPSVCINST_ASSOCSERVICE%, Service_Install
+ 
+ [Service_Install]
+diff --git a/drivers/AppleBcmWifi/AppleBcmWifiCore.c b/drivers/AppleBcmWifi/AppleBcmWifiCore.c
+index d0a93ddd..e1daba42 100644
+--- a/drivers/AppleBcmWifi/AppleBcmWifiCore.c
++++ b/drivers/AppleBcmWifi/AppleBcmWifiCore.c
+@@ -2794,7 +2794,9 @@ ValidateWifiNvramSourceName(const char *SourceName,
+             ? "P-jura"
+             : (strcmp(Manifest->machine_board_type, "apple,texa") == 0
+                    ? "P-texa"
+-                   : "P-tokara");
++                   : (strcmp(Manifest->machine_board_type, "apple,kos") == 0
++                          ? "P-kos"
++                          : "P-tokara"));
+     size_t expected_prefix_len = strlen(expected_prefix);
+     const char *module_start;
+     const char *vendor_start;
+@@ -2949,7 +2951,9 @@ ValidateBluetoothSourceName(const char *SourceName, const char *Suffix,
+                 ? "_JURA_"
+                 : (strcmp(Manifest->machine_board_type, "apple,texa") == 0
+                        ? "_TEXA_"
+-                       : "_TOKARA_");
++                       : (strcmp(Manifest->machine_board_type, "apple,kos") == 0
++                              ? "_GUAM_"
++                              : "_TOKARA_"));
+         if (!UpperSubstringContains(SourceName, board_token)) {
+             ManifestSetError(Error, ErrorSize,
+                              "bluetooth source_name is not a board-matched "
+@@ -3172,7 +3176,10 @@ AppleBcmWifiManifestParse(const char *Json, size_t JsonLength,
+            strcmp(Out->machine_board_type, "apple,jura") == 0) ||
+           (strcmp(Out->machine_target, "J514s") == 0 &&
+            strcmp(Out->machine_compatible, "apple,j514s") == 0 &&
+-           strcmp(Out->machine_board_type, "apple,texa") == 0))) {
++           strcmp(Out->machine_board_type, "apple,texa") == 0) ||
++          (strcmp(Out->machine_target, "J715") == 0 &&
++           strcmp(Out->machine_compatible, "apple,j715") == 0 &&
++           strcmp(Out->machine_board_type, "apple,kos") == 0))) {
+         ManifestSetError(Error, ErrorSize, "machine identity mismatch");
+         return 0;
+     }
+@@ -3238,18 +3245,19 @@ AppleBcmWifiManifestParse(const char *Json, size_t JsonLength,
+     {
+         int is_jura = strcmp(Out->machine_board_type, "apple,jura") == 0;
+         int is_texa = strcmp(Out->machine_board_type, "apple,texa") == 0;
++        int is_kos = strcmp(Out->machine_board_type, "apple,kos") == 0;
+         const struct {
+             enum apple_bcm_wifi_manifest_role role;
+             const char *expected;
+         } kFixed[] = {
+             {APPLE_BCM_WIFI_ROLE_WIFI_FIRMWARE,
+-             is_jura ? "jura.trx" : (is_texa ? "texa.trx" : "tokara.trx")},
++             is_jura ? "jura.trx" : (is_texa ? "texa.trx" : (is_kos ? "kos.trx" : "tokara.trx"))},
+             {APPLE_BCM_WIFI_ROLE_WIFI_CLM,
+-             is_jura ? "jura.clmb" : (is_texa ? "texa.clmb" : "tokara.clmb")},
++             is_jura ? "jura.clmb" : (is_texa ? "texa.clmb" : (is_kos ? "kos.clmb" : "tokara.clmb"))},
+             {APPLE_BCM_WIFI_ROLE_WIFI_TXCAP,
+-             is_jura ? "jura.txcb" : (is_texa ? "texa.txcb" : "tokara.txcb")},
++             is_jura ? "jura.txcb" : (is_texa ? "texa.txcb" : (is_kos ? "kos.txcb" : "tokara.txcb"))},
+             {APPLE_BCM_WIFI_ROLE_WIFI_SIGNATURE,
+-             is_jura ? "jura.sig" : (is_texa ? "texa.sig" : "tokara.sig")},
++             is_jura ? "jura.sig" : (is_texa ? "texa.sig" : (is_kos ? "kos.sig" : "tokara.sig"))},
+             {APPLE_BCM_WIFI_ROLE_WIFI_CALIBRATION_MSF,
+              "wifi-calibration-msf.bin"},
+             {APPLE_BCM_WIFI_ROLE_BLUETOOTH_TAURUS_BF_CALIBRATION,
+diff --git a/drivers/AppleBcmWifi/AppleBcmWifiHardware.c b/drivers/AppleBcmWifi/AppleBcmWifiHardware.c
+index 69f819ff..4c0e1918 100644
+--- a/drivers/AppleBcmWifi/AppleBcmWifiHardware.c
++++ b/drivers/AppleBcmWifi/AppleBcmWifiHardware.c
+@@ -9826,7 +9826,8 @@ AppleBcmWifiHwIoctlHeld(PAPPLE_BCM_WIFI_DEVICE_CONTEXT Context,
+                "command %u (transaction %u) abandoned after %lu ms: the "
+                "device is leaving D0\n",
+                Command, hw->NextTransactionId, waited);
+-        return STATUS_POWER_STATE_INVALID;
++        status = STATUS_POWER_STATE_INVALID;
++        goto Exit;
+     }
+ 
+     if (InterlockedCompareExchange(&hw->IoctlPending, 0, 0) != 0) {
+diff --git a/drivers/AppleBcmWifi/AppleBcmWifiTelemetry.h b/drivers/AppleBcmWifi/AppleBcmWifiTelemetry.h
+index 92c693ba..7a928ec9 100644
+--- a/drivers/AppleBcmWifi/AppleBcmWifiTelemetry.h
++++ b/drivers/AppleBcmWifi/AppleBcmWifiTelemetry.h
+@@ -3576,7 +3576,7 @@ struct apple_bcm_wifi_start_telemetry_v1 {
+     uint32_t scan_abort_issued;            /* 3192: firmware escan abort sent      */
+     uint32_t scan_abort_terminal_seen;     /* 3196: terminal scan event observed   */
+     uint32_t scan_abort_timeout;           /* 3200: waited out the abort bound     */
+-    uint32_t scan_task_completion_count;   /* 3204: old scan tasks completed once  */
++    uint32_t scan_task_completion_count;   /* 3204: scan completions indicated    */
+ 
+     uint32_t preconnect_cleanup_needed;    /* 3208: firmware was joining/associated*/
+     uint32_t preconnect_deauth_issued;     /* 3212: internal deauth/disassoc sent  */
+diff --git a/drivers/AppleBcmWifi/AppleBcmWifiWdi.c b/drivers/AppleBcmWifi/AppleBcmWifiWdi.c
+index 29f60f66..808ba957 100644
+--- a/drivers/AppleBcmWifi/AppleBcmWifiWdi.c
++++ b/drivers/AppleBcmWifi/AppleBcmWifiWdi.c
+@@ -613,6 +613,17 @@ WdiScanSubmit(PAPPLE_BCM_WIFI_DEVICE_CONTEXT Context,
+     status = AppleBcmWifiHwIoctl(Context, APPLE_BCM_WIFI_C_SET_VAR, payload,
+                                  (uint16_t)length, NULL, 0, NULL);
+     ExFreePool(payload);
++    {
++        struct apple_bcm_wifi_start_telemetry_v1 *t = &Context->StartTelemetry;
++        uint32_t sub = (t->mlme_serialize_enabled & 0xffffu) + 1u;
++        uint32_t fails = (t->mlme_serialize_enabled >> 16) + (NT_SUCCESS(status) ? 0u : 1u);
++        t->mlme_serialize_enabled = (sub & 0xffffu) | ((fails & 0xffffu) << 16);
++        t->mlme_preconnect_drain_enabled = (uint32_t)status;
++        t->mlme_drop_stale_enabled =
++            (t->mlme_drop_stale_enabled & 0xffff0000u) |
++            ((uint32_t)Context->Hardware.IoctlStatus & 0xffffu);
++        InterlockedExchange(&Context->WdiTraceDirty, 1);
++    }
+     if (!NT_SUCCESS(status)) {
+         WDI_LOG(DPFLTR_ERROR_LEVEL,
+                 "escan iovar failed 0x%08lx; firmware never started the scan, "
+@@ -681,6 +692,8 @@ AppleBcmWifiWdiIndicateScanResult(PAPPLE_BCM_WIFI_DEVICE_CONTEXT Context,
+     UINT16 portId;
+ 
+     if (wdi->ScanTask.MessageId == 0) {
++        Context->StartTelemetry.mlme_drop_stale_enabled |= (1u << 16);
++        InterlockedExchange(&Context->WdiTraceDirty, 1);
+         /* No scan outstanding. Firmware still reports escan results after an
+          * abort; dropping them is correct, but say so rather than silently
+          * discarding, because "results arrive but nothing appears in the UI"
+@@ -693,6 +706,8 @@ AppleBcmWifiWdiIndicateScanResult(PAPPLE_BCM_WIFI_DEVICE_CONTEXT Context,
+ 
+     if (!AppleBcmWifiParseEscanResult(Payload, Length, &syncId, &bssCount,
+                                       &bss)) {
++        Context->StartTelemetry.mlme_drop_stale_enabled |= (1u << 17);
++        InterlockedExchange(&Context->WdiTraceDirty, 1);
+         WDI_LOG(DPFLTR_WARNING_LEVEL,
+                 "escan result payload rejected by the parser (%zu bytes); "
+                 "not indicating it\n", Length);
+@@ -735,6 +750,8 @@ AppleBcmWifiWdiIndicateScanResult(PAPPLE_BCM_WIFI_DEVICE_CONTEXT Context,
+         InterlockedExchange(&Context->WdiTraceDirty, 1);
+     }
+     if (syncId != wdi->ScanSyncId) {
++        Context->StartTelemetry.mlme_drop_stale_enabled |= (1u << 18);
++        InterlockedExchange(&Context->WdiTraceDirty, 1);
+         WDI_LOG(DPFLTR_INFO_LEVEL,
+                 "escan result sync-id %lu is stale (current %lu); dropped\n",
+                 (ULONG)syncId, (ULONG)wdi->ScanSyncId);
+@@ -895,10 +912,13 @@ AppleBcmWifiWdiCompleteScan(PAPPLE_BCM_WIFI_DEVICE_CONTEXT Context,
+             "scan complete: %lu BSS entries indicated, success=%d\n",
+             (ULONG)Context->Wdi.ScanReportCount, Success ? 1 : 0);
+     Context->Wdi.ScanReportCount = 0;
+-    (VOID)WdiIndicateHeaderOnly(Context, WDI_INDICATION_SCAN_COMPLETE,
+-                                task.PortId, task.TransactionId,
+-                                Success ? NDIS_STATUS_SUCCESS
+-                                        : NDIS_STATUS_FAILURE);
++    if (NT_SUCCESS(WdiIndicateHeaderOnly(
++            Context, WDI_INDICATION_SCAN_COMPLETE, task.PortId,
++            task.TransactionId,
++            Success ? NDIS_STATUS_SUCCESS : NDIS_STATUS_FAILURE))) {
++        InterlockedIncrement((volatile LONG *)&
++            Context->StartTelemetry.scan_task_completion_count);
++    }
+ 
+     /* If country is not explicitly pinned via WifiCountry and the radio is
+      * disconnected/idle, adopt an 802.11d consensus country from the completed
+@@ -2352,12 +2372,10 @@ typedef struct _APPLE_BCM_WIFI_WDI_WORK_CONTEXT {
+     UINT8 ApplyMacSource;
+     char ApplyCountry[2];
+     /*
+-     * ADD_CIPHER_KEYS only (0.147.0.0): retain the WiFiCx request until the
+-     * PASSIVE_LEVEL wsec_key sequence has actually finished. Completing M3 at
+-     * dispatch time let the serialized command stream issue the next key
+-     * while the firmware's single-IOCTL channel was still occupied; the
+-     * losing work item got STATUS_DEVICE_BUSY and silently left (typically)
+-     * the GTK uninstalled. Key material exists only in the encoded Ops[].
++     * SCAN completes this request before submitting firmware work, so even
++     * an immediate firmware result cannot overtake the task-start response.
++     * ADD_CIPHER_KEYS completes it after the firmware writes, which keeps
++     * the next key request from overtaking the current one.
+      */
+     WIFIREQUEST CompletionRequest;
+     UINT16 CompletionPortId;
+@@ -2377,7 +2395,16 @@ AppleBcmWifiWdiEvtWorkItem(WDFWORKITEM WorkItem)
+     NTSTATUS status;
+ 
+     switch (work->MessageId) {
+-    case WDI_TASK_SCAN:
++    case WDI_TASK_SCAN: {
++        UINT inputLength = 0;
++        UINT outputLength = 0;
++        PVOID buffer = WifiRequestGetInOutBuffer(work->CompletionRequest,
++                                                 &inputLength, &outputLength);
++
++        WdiCompleteHeaderOnly(context, work->CompletionRequest, buffer,
++                              outputLength, work->CompletionPortId,
++                              work->CompletionTransactionId,
++                              NDIS_STATUS_SUCCESS);
+         status = WdiScanSubmit(context, &work->ScanRequest);
+         if (!NT_SUCCESS(status)) {
+             /* The M3 already told the stack the scan started, so the only way
+@@ -2385,6 +2412,7 @@ AppleBcmWifiWdiEvtWorkItem(WDFWORKITEM WorkItem)
+             AppleBcmWifiWdiCompleteScan(context, FALSE);
+         }
+         break;
++    }
+ 
+     case WDI_TASK_CONNECT: {
+         /*
+@@ -2964,6 +2992,12 @@ WdiHandleScan(PAPPLE_BCM_WIFI_DEVICE_CONTEXT Context, WIFIREQUEST Request,
+     NDIS_STATUS ndisStatus;
+     NTSTATUS status;
+ 
++    if (OutputLength < sizeof(WDI_MESSAGE_HEADER)) {
++        WdiCompleteHeaderOnly(Context, Request, Buffer, OutputLength, PortId,
++                              TransactionId, NDIS_STATUS_FAILURE);
++        return;
++    }
++
+     RtlZeroMemory(&parsed, sizeof(parsed));
+     WdiMakeTlvContext(Context, &tlv);
+ 
+@@ -2984,9 +3018,7 @@ WdiHandleScan(PAPPLE_BCM_WIFI_DEVICE_CONTEXT Context, WIFIREQUEST Request,
+     WdiBuildScanRequest(Context, &parsed, &scanRequest);
+     CleanupParsedWdiTaskScan(&parsed);
+ 
+-    /* Scan holds no request (NULL): it completes M3 inline below and its
+-     * results (BSS_ENTRY_LIST) are unsolicited, so it does not need the
+-     * deferred-completion the connect family requires. */
++    /* The worker owns M3. The task slot retains only the identity for M4. */
+     if (!WdiTaskClaim(Context, &Context->Wdi.ScanTask, WDI_TASK_SCAN, PortId,
+                       TransactionId, NULL)) {
+         WdiRefuse(Context, Request, WDI_TASK_SCAN, Buffer, OutputLength, PortId,
+@@ -3003,7 +3035,7 @@ WdiHandleScan(PAPPLE_BCM_WIFI_DEVICE_CONTEXT Context, WIFIREQUEST Request,
+     }
+ 
+     status = WdiQueueWork(Context, WDI_TASK_SCAN, &scanRequest, NULL, 0,
+-                          NULL, NULL, 0, 0);
++                          NULL, Request, PortId, TransactionId);
+     if (!NT_SUCCESS(status)) {
+         (VOID)WdiTaskRelease(Context, &Context->Wdi.ScanTask, WDI_TASK_SCAN);
+         WdiRefuse(Context, Request, WDI_TASK_SCAN, Buffer, OutputLength, PortId,
+@@ -3011,11 +3043,6 @@ WdiHandleScan(PAPPLE_BCM_WIFI_DEVICE_CONTEXT Context, WIFIREQUEST Request,
+                   status);
+         return;
+     }
+-
+-    /* M3: the task has started. Results follow as BSS_ENTRY_LIST indications
+-     * and the outcome as the SCAN_COMPLETE M4. */
+-    WdiCompleteHeaderOnly(Context, Request, Buffer, OutputLength, PortId,
+-                          TransactionId, NDIS_STATUS_SUCCESS);
+ }
+ 
+ static VOID
+@@ -3674,11 +3701,9 @@ WdiHandleDisconnect(PAPPLE_BCM_WIFI_DEVICE_CONTEXT Context, WIFIREQUEST Request,
+ /*
+  * DOT11_RESET returns the port to a clean, disconnected state and -- when
+  * WiFiCx supplies a ResetMACAddress (0.139.0.0) -- sets the port's station MAC.
+- * The firmware reset equivalent is a disassociation (there is no separate
+- * "reset" iovar, and bringing the interface down would tear down the msgbuf
+- * rings this driver depends on). The MAC is applied AFTER that reset op, in the
+- * async completion, because a reset can restore cur_etheraddr to its default;
+- * applying it before would let the reset clobber it.
++ * WiFiCx disconnects active peers before resetting the port. If firmware
++ * still owns a peer or a join is pending, disassociate before applying the
++ * station MAC. For an idle port the local reset is sufficient.
+  *
+  * Ignoring ResetMACAddress was the WPA2-timeout bug: WiFiCx assigns the station
+  * MAC through SET_ADAPTER_CONFIGURATION and then per-port DOT11_RESET, and left
+@@ -3695,11 +3720,13 @@ WdiHandleDot11Reset(PAPPLE_BCM_WIFI_DEVICE_CONTEXT Context, WIFIREQUEST Request,
+     struct apple_bcm_wifi_start_telemetry_v1 *t = &Context->StartTelemetry;
+     WDI_TASK_DOT11_RESET_PARAMETERS parsed;
+     struct apple_bcm_wifi_iovar_op op;
++    APPLE_BCM_WIFI_WDI_TASK abandoned;
+     TLV_CONTEXT tlv;
+     NDIS_STATUS ndisStatus;
+     NTSTATUS status;
+     uint8_t requestedMac[6];
+     BOOLEAN haveMac = FALSE;
++    size_t opCount = 0;
+ 
+     /* Fresh per-reset telemetry record: the MAC-apply fields are filled by the
+      * completion, so clear them here to avoid reading a prior reset's values. */
+@@ -3773,26 +3800,14 @@ WdiHandleDot11Reset(PAPPLE_BCM_WIFI_DEVICE_CONTEXT Context, WIFIREQUEST Request,
+         }
+     }
+ 
+-    /* The firmware reset step: a disassoc naming the peer we actually hold (the
+-     * cached connect BSSID -- all-zero when there was never a connect, the
+-     * legacy wildcard form) with DEAUTH_LEAVING, per brcmf_scb_val_le
+-     * (cfg80211.c:2386-2390). It runs FIRST (before the MAC set), so the
+-     * redundant disassoc can never disturb the freshly-applied identity. */
+-    RtlZeroMemory(&op, sizeof(op));
+-    AppleBcmWifiBuildDisconnectOpEx(&op, wdi->ConnectBssid,
+-                                    APPLE_BCM_WIFI_REASON_DEAUTH_LEAVING);
+-
+     /*
+      * Abandon any outstanding connect or disconnect first: after a reset
+      * nothing may still be waiting for an M4 that will never come. Abandoning
+      * must COMPLETE its held M3 request (0.126.0.0), not just drop the slot --
+      * otherwise that OID hangs forever. Fail it: the reset supersedes it.
+      */
+-    {
+-        APPLE_BCM_WIFI_WDI_TASK abandoned =
+-            WdiTaskRelease(Context, &wdi->ConnectTask, 0);
+-        WdiCompleteHeldTask(Context, &abandoned, NDIS_STATUS_FAILURE);
+-    }
++    abandoned = WdiTaskRelease(Context, &wdi->ConnectTask, 0);
++    WdiCompleteHeldTask(Context, &abandoned, NDIS_STATUS_FAILURE);
+     /* Hold the request (0.126.0.0) -- completed after DOT11_RESET_COMPLETE. */
+     if (!WdiTaskClaim(Context, &wdi->ConnectTask, WDI_TASK_DOT11_RESET,
+                       PortId, TransactionId, Request)) {
+@@ -3806,6 +3821,12 @@ WdiHandleDot11Reset(PAPPLE_BCM_WIFI_DEVICE_CONTEXT Context, WIFIREQUEST Request,
+         KIRQL irql;
+ 
+         KeAcquireSpinLock(&Context->WdiLock, &irql);
++        if (wdi->StationAssociated || Context->LinkUp ||
++            abandoned.MessageId == WDI_TASK_CONNECT) {
++            AppleBcmWifiBuildDisconnectOpEx(
++                &op, wdi->ConnectBssid, APPLE_BCM_WIFI_REASON_DEAUTH_LEAVING);
++            opCount = 1;
++        }
+         wdi->ConnectGeneration++;
+         KeReleaseSpinLock(&Context->WdiLock, irql);
+     }
+@@ -3817,7 +3838,7 @@ WdiHandleDot11Reset(PAPPLE_BCM_WIFI_DEVICE_CONTEXT Context, WIFIREQUEST Request,
+     else
+         RtlZeroMemory(wdi->ResetRequestedMac, sizeof(wdi->ResetRequestedMac));
+ 
+-    status = WdiQueueWork(Context, WDI_TASK_DOT11_RESET, NULL, &op, 1, NULL,
++    status = WdiQueueWork(Context, WDI_TASK_DOT11_RESET, NULL, &op, opCount, NULL,
+                           NULL, 0, 0);
+     if (!NT_SUCCESS(status)) {
+         wdi->ResetMacPending = 0u;
+@@ -4017,8 +4038,11 @@ WdiHandleSetRadioState(PAPPLE_BCM_WIFI_DEVICE_CONTEXT Context,
+                        UINT OutputLength, UINT16 PortId, UINT32 TransactionId)
+ {
+     WDI_SET_RADIO_STATE_PARAMETERS parsed;
++    WDI_INDICATION_RADIO_STATUS_PARAMETERS radioStatus;
+     TLV_CONTEXT tlv;
+     NDIS_STATUS ndisStatus;
++    ULONG generatedLength = 0;
++    UINT8 *generated = NULL;
+ 
+     RtlZeroMemory(&parsed, sizeof(parsed));
+     WdiMakeTlvContext(Context, &tlv);
+@@ -4035,6 +4059,9 @@ WdiHandleSetRadioState(PAPPLE_BCM_WIFI_DEVICE_CONTEXT Context,
+ 
+     WDI_LOG(DPFLTR_INFO_LEVEL, "software radio state set to %u\n",
+             (UINT)parsed.SoftwareRadioState);
++    RtlZeroMemory(&radioStatus, sizeof(radioStatus));
++    radioStatus.RadioState.HardwareState = TRUE;
++    radioStatus.RadioState.SoftwareState = parsed.SoftwareRadioState;
+     CleanupParsedWdiTaskSetRadioState(&parsed);
+ 
+     WdiCompleteHeaderOnly(Context, Request, Buffer, OutputLength, PortId,
+@@ -4043,10 +4070,18 @@ WdiHandleSetRadioState(PAPPLE_BCM_WIFI_DEVICE_CONTEXT Context,
+      * Header-only, carrying the M1 transaction id (see the note above). */
+     (VOID)WdiIndicateHeaderOnly(Context, WDI_INDICATION_SET_RADIO_STATE_COMPLETE,
+                                 PortId, TransactionId, NDIS_STATUS_SUCCESS);
+-    /* The unsolicited radio-status update reflects the new software state. */
+-    (VOID)WdiIndicateHeaderOnly(Context, WDI_INDICATION_RADIO_STATUS, PortId,
+-                                WDI_TRANSACTION_ID_UNSOLICIT,
+-                                NDIS_STATUS_SUCCESS);
++    ndisStatus = GenerateWdiIndicationRadioStatus(
++        &radioStatus, (ULONG)sizeof(WDI_MESSAGE_HEADER), &tlv,
++        &generatedLength, &generated);
++    if (ndisStatus != NDIS_STATUS_SUCCESS) {
++        WdiRecordRefusal(Context, WDI_INDICATION_RADIO_STATUS,
++                         APPLE_BCM_WIFI_WDI_TLV_GENERATE_FAILED);
++        return;
++    }
++    (VOID)WdiIndicateGenerated(Context, WDI_INDICATION_RADIO_STATUS, PortId,
++                               WDI_TRANSACTION_ID_UNSOLICIT,
++                               NDIS_STATUS_SUCCESS, generated, generatedLength);
++    FreeGenerated(generated);
+ }
+ 
+ /* ==========================================================================
