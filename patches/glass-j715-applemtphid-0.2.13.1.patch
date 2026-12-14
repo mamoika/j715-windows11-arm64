@@ -1,0 +1,97 @@
+diff --git a/drivers/AppleMtpHid/AppleMtpHid.inx b/drivers/AppleMtpHid/AppleMtpHid.inx
+index f8a118fb..616cea1b 100644
+--- a/drivers/AppleMtpHid/AppleMtpHid.inx
++++ b/drivers/AppleMtpHid/AppleMtpHid.inx
+@@ -5,7 +5,7 @@ Signature = "$WINDOWS NT$"
+ Class = System
+ ClassGuid = {4D36E97D-E325-11CE-BFC1-08002BE10318}
+ Provider = %ProviderName%
+-DriverVer = 12/09/2026,0.2.13.0
++DriverVer = 12/14/2026,0.2.13.1
+ CatalogFile = AppleMtpHid.cat
+ PnpLockdown = 1
+ 
+diff --git a/drivers/AppleMtpHid/AppleMtpHidDriver.c b/drivers/AppleMtpHid/AppleMtpHidDriver.c
+index d65c453a..e9a8ad06 100644
+--- a/drivers/AppleMtpHid/AppleMtpHidDriver.c
++++ b/drivers/AppleMtpHid/AppleMtpHidDriver.c
+@@ -238,12 +238,22 @@ AppleMtpLoadSettings(
+     WdfRegistryClose(key);
+ }
+ 
++static ULONGLONG
++AppleMtpQueryInterruptTimePrecise100ns(
++    VOID
++    )
++{
++    ULONG64 qpc = 0;
++
++    return KeQueryInterruptTimePrecise(&qpc);
++}
++
+ static ULONGLONG
+ AppleMtpOperationDeadline(
+     const APPLE_MTP_DEVICE_CONTEXT *Context
+     )
+ {
+-    return KeQueryInterruptTime() +
++    return AppleMtpQueryInterruptTimePrecise100ns() +
+         (ULONGLONG)Context->OperationTimeoutMs * 10000ULL;
+ }
+ 
+@@ -1371,7 +1381,7 @@ AppleMtpHandleInputReport(
+         return;
+     }
+     if (endpoint->Kind == AppleMtpHidMultiTouch) {
+-        ULONGLONG now100ns = KeQueryInterruptTime();
++        ULONGLONG now100ns = AppleMtpQueryInterruptTimePrecise100ns();
+ 
+         KeAcquireSpinLock(&Context->TransportLock, &oldIrql);
+         if (Context->Haptics.HostModeActive) {
+@@ -1478,7 +1488,7 @@ AppleMtpHandleInputReport(
+             if ((LONG)fnOut.KblRepeatDir != Context->KblRepeatDir) {
+                 Context->KblRepeatDir = (LONG)fnOut.KblRepeatDir;
+                 Context->KblRepeatStart100ns = fnOut.KblRepeatDir != 0 ?
+-                    KeQueryInterruptTime() : 0ULL;
++                    AppleMtpQueryInterruptTimePrecise100ns() : 0ULL;
+             }
+         }
+         if (AppleKeyboardDetectNewKeyPress(
+@@ -1491,7 +1501,8 @@ AppleMtpHandleInputReport(
+ 
+             if (mtEndpoint != NULL) {
+                 AppleTrackpadPrecisionNotifyKeyActivity(
+-                    &mtEndpoint->Precision, KeQueryInterruptTime() / 10000ULL);
++                    &mtEndpoint->Precision,
++                    AppleMtpQueryInterruptTimePrecise100ns() / 10000ULL);
+                 Context->KeyboardDwtTriggers++;
+             }
+         }
+@@ -1915,7 +1926,7 @@ AppleMtpEvtOperationTimeout(
+     WDFDEVICE device = (WDFDEVICE)WdfTimerGetParentObject(Timer);
+     PAPPLE_MTP_DEVICE_CONTEXT context = AppleMtpGetDeviceContext(device);
+     VHFOPERATIONHANDLE timedOut[APPLE_MTP_HID_ENDPOINT_COUNT] = { NULL };
+-    ULONGLONG now = KeQueryInterruptTime();
++    ULONGLONG now = AppleMtpQueryInterruptTimePrecise100ns();
+     BOOLEAN queueWork = FALSE;
+     LONG kblRepeatStep = 0;
+     KIRQL oldIrql;
+@@ -2699,7 +2710,8 @@ AppleMtpStepActuatorInit(
+         Context->ActuatorInitReportId = reportId;
+         Context->ActuatorInitRequestType = reqType;
+         Context->ActuatorInitDeadline100ns =
+-            KeQueryInterruptTime() + APPLE_MTP_HID_ACTUATOR_INIT_TIMEOUT_100NS;
++            AppleMtpQueryInterruptTimePrecise100ns() +
++            APPLE_MTP_HID_ACTUATOR_INIT_TIMEOUT_100NS;
+     }
+     KeReleaseSpinLock(&Context->TransportLock, oldIrql);
+ }
+@@ -2774,7 +2786,7 @@ AppleMtpPublishTelemetry(
+     WDFKEY statusKey = NULL;
+     UNICODE_STRING subkeyName;
+     KIRQL oldIrql;
+-    ULONGLONG now = KeQueryInterruptTime();
++    ULONGLONG now = AppleMtpQueryInterruptTimePrecise100ns();
+     ULONG seq = 0U;
+     ULONG widthMm = 0U;
+     ULONG heightMm = 0U;

@@ -12,7 +12,7 @@ Native **Windows 11 Pro ARM64 (`26300`) Desktop** running on a physical **15-inc
 |---|---|---|
 | **Full Windows 11 Pro ARM64 Desktop** | **Hardware-Verified** | Boots directly from dedicated 50 GB NVMe partition (`Disk 0 (C:) SSD (SATA)` via hardware-fenced `hv_ahci_nvme`) to live Windows 11 Pro (`26300.9457`) Desktop, Task Manager, and Explorer. |
 | **10-Core SMP (`cpu0`–`cpu9`)** | **Hardware-Verified** | All 10 cores (`Apple M4`, 10 logical processors) running with 0 BugChecks (`J715WbmIsBootFile` arms PMU/VBAR emulation for both `BOOTAA64.EFI` and `BOOTMGFW.EFI`). |
-| **Built-in Keyboard + Trackpad Cursor** | **Hardware-Verified** | `AppleMtpHid.sys` on `ACPI\NTAS0050` (`MTP0`), DockChannel MMIO + DART staging at `0x10120000000` (outside iBoot `region-id-45`), AIC IRQ `1093` → GIC SPI `991`. Both keyboard typing and Force Touch trackpad cursor work live on Desktop. |
+| **Built-in Keyboard + Trackpad Cursor** | **Hardware-Verified** | `AppleMtpHid.sys` **`0.2.13.1`** (`KeQueryInterruptTimePrecise` timing precision) on `ACPI\NTAS0050` (`MTP0`), DockChannel MMIO + DART staging at `0x10120000000` (outside iBoot `region-id-45`), AIC IRQ `1093` → GIC SPI `991`. Both keyboard typing and Force Touch trackpad cursor work smoothly on Desktop. |
 | **Display (`2880×1864`)** | **Hardware-Verified** | Live 8-bit BGRA → 10-bit `X2R10G10B10` shadow framebuffer (`HV_WINDOWS_FB_SHADOW`). `v1.0` automatically uncovers the bottom 112 px Windows 11 taskbar once Windows boots. |
 | **Zero-Recovery Chainloader** | **Hardware-Verified** | 4.6 MiB Stage-1 (`AuraMuChainloader`) enrolled once on `Aura Lab`; Stage-2 (`j715-mu-stage2.bin`) updated from macOS in **0.02 s** via `scripts/update-stage2.sh` without ever entering Recovery again. |
 | **10 GiB Guest RAM** | **Built in `v1.0`** | Expanded carveout-free guest window `[0x10140000000, 0x103c0000000)` (`0x280000000`, 10 GiB, with 450 MiB margin below `region-id-4` at `0x103dc168000`) + automatic 3 GiB fallback. |
@@ -43,6 +43,7 @@ iBoot (Aura Lab, 4.6 MiB Stage-1 Mach-O — enrolled once in Recovery)
 
 - [`patches/aura-j715-m4.patch`](patches/aura-j715-m4.patch) — All J715 (M4/T8132) patches on top of Aura (`3d1cf5ed`, branch [`mamoika/aura@j715-winpe-bringup`](https://github.com/mamoika/aura/tree/j715-winpe-bringup)).
 - [`patches/mu-j715-m4.patch`](patches/mu-j715-m4.patch) — All J715 (M4/T8132) patches on top of Project Mu (`343a605`, branch [`mamoika/mu@j715-winpe-bringup`](https://github.com/mamoika/mu/tree/j715-winpe-bringup)).
+- [`patches/glass-j715-applemtphid-0.2.13.1.patch`](patches/glass-j715-applemtphid-0.2.13.1.patch) — `AppleMtpHid 0.2.13.1` high-precision interrupt timing (`KeQueryInterruptTimePrecise`) patch on top of Glass (`b6b0cecc`, hardware-verified on J715).
 - [`scripts/preflight-aura-lab.sh`](scripts/preflight-aura-lab.sh) — One-time Stage-1 (`AuraMuChainloader`) installation helper for `Aura Lab`.
 - [`scripts/update-stage2.sh`](scripts/update-stage2.sh) — 0.02 s zero-Recovery Stage-2 flasher from macOS to the lab partition (`+2.0 GiB` offset, without touching macOS, Preboot, or Recovery).
 - [`docs/j715-hardware-and-bringup.md`](docs/j715-hardware-and-bringup.md) — Hardware register map, iBoot carveout notes, partition layout, and build instructions.
