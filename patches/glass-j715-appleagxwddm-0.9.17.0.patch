@@ -1,0 +1,224 @@
+diff --git a/umd/compat/tritonDxgi.c b/umd/compat/tritonDxgi.c
+index f2e5bcfd..fe183461 100644
+--- a/umd/compat/tritonDxgi.c
++++ b/umd/compat/tritonDxgi.c
+@@ -926,6 +926,17 @@ tritonDxgiRotateResourceIdentities(
+     return S_OK;
+ }
+ 
++static BOOL
++tritonIsBgra32Family(DXGI_FORMAT fmt)
++{
++    return fmt == DXGI_FORMAT_B8G8R8A8_UNORM ||
++           fmt == DXGI_FORMAT_B8G8R8X8_UNORM ||
++           fmt == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB ||
++           fmt == DXGI_FORMAT_B8G8R8X8_UNORM_SRGB ||
++           fmt == DXGI_FORMAT_B8G8R8A8_TYPELESS ||
++           fmt == DXGI_FORMAT_B8G8R8X8_TYPELESS;
++}
++
+ static HRESULT
+ tritonDxgiBltCommon(DXGI_DDI_HDEVICE hDevice,
+                     DXGI_DDI_HRESOURCE hDst, UINT dstSubresource,
+@@ -942,7 +953,9 @@ tritonDxgiBltCommon(DXGI_DDI_HDEVICE hDevice,
+     if (pD == NULL || dst == NULL || src == NULL ||
+         dst->pResource == NULL || src->pResource == NULL)
+         return E_INVALIDARG;
+-    if (rotate != DXGI_DDI_MODE_ROTATION_IDENTITY || flags.Convert || flags.Stretch)
++    if (rotate != DXGI_DDI_MODE_ROTATION_IDENTITY || flags.Stretch)
++        return DXGI_ERROR_UNSUPPORTED;
++    if (flags.Convert && !(tritonIsBgra32Family(src->Format) && tritonIsBgra32Family(dst->Format)))
+         return DXGI_ERROR_UNSUPPORTED;
+     if (flags.Resolve) {
+         ID3D11DeviceContext1_ResolveSubresource(pD->pCtx1, dst->pResource,
+@@ -966,8 +979,12 @@ tritonDxgiBltCommon(DXGI_DDI_HDEVICE hDevice,
+             dstSubresource, dstLeft, dstTop, 0, src->pResource, srcSubresource,
+             &box);
+     }
+-    if (flags.Present)
++    if (dst->IsShared && !dst->CreatedAsPrimary) {
++        if (tritonDeviceFlushAndWait(pD) == DXGI_ERROR_UNSUPPORTED)
++            ID3D11DeviceContext1_Flush(pD->pCtx1);
++    } else if (flags.Present) {
+         ID3D11DeviceContext1_Flush(pD->pCtx1);
++    }
+     return S_OK;
+ }
+ 
+@@ -1087,6 +1104,9 @@ tritonDxgiPresent1(DXGI_DDI_ARG_PRESENT1 *args)
+     if (args == NULL || args->SurfacesToPresent == 0 ||
+         args->phSurfacesToPresent == NULL)
+         return E_INVALIDARG;
++    /* pDXGIContext is single-use per Present1 call; calling pfnPresentCb twice
++     * with the same pDXGIContext breaks Present1(surfaces=2) callers like
++     * taskmgr.exe, StartMenuExperienceHost.exe, and SnippingTool.exe. */
+     return tritonSubmitPresent(
+         (PTRITON_DEVICE)(uintptr_t)args->hDevice,
+         (PTRITON_RESOURCE)(uintptr_t)args->phSurfacesToPresent[0].hSurface,
+diff --git a/umd/compat/tritonResource.c b/umd/compat/tritonResource.c
+index 27d9fd2c..77e7bd7a 100644
+--- a/umd/compat/tritonResource.c
++++ b/umd/compat/tritonResource.c
+@@ -2355,6 +2355,8 @@ tritonResourceMap(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE hResource,
+         return;
+     if (tritonCheckDeviceRemoved(pD))
+         return;
++    if (map == D3D10_DDI_MAP_READ && !(flags & D3D10_DDI_MAP_FLAG_DONOTWAIT))
++        ID3D11DeviceContext1_Flush(pD->pCtx1);
+     hr = ID3D11DeviceContext1_Map(pD->pCtx1, r->pResource, subresource,
+                                   (D3D11_MAP)map, mapFlags, &m);
+     if (FAILED(hr)) {
+@@ -2412,6 +2414,15 @@ tritonResourceIsStagingBusy(D3D10DDI_HDEVICE hDevice,
+     return TRUE;
+ }
+ 
++static void
++tritonSyncSharedDst(PTRITON_DEVICE pD, PTRITON_RESOURCE dst)
++{
++    if (pD == NULL || dst == NULL || !dst->IsShared || dst->CreatedAsPrimary)
++        return;
++    if (tritonDeviceFlushAndWait(pD) == DXGI_ERROR_UNSUPPORTED)
++        ID3D11DeviceContext1_Flush(pD->pCtx1);
++}
++
+ void APIENTRY
+ tritonResourceUpdateSubresourceUP(D3D10DDI_HDEVICE hDevice,
+     D3D10DDI_HRESOURCE hResource, UINT subresource, const D3D10_DDI_BOX *box,
+@@ -2421,9 +2432,11 @@ tritonResourceUpdateSubresourceUP(D3D10DDI_HDEVICE hDevice,
+     TRITON_DDI_PROGRESS();
+     PTRITON_DEVICE pD = (PTRITON_DEVICE)hDevice.pDrvPrivate;
+     PTRITON_RESOURCE r = (PTRITON_RESOURCE)hResource.pDrvPrivate;
+-    if (pD != NULL && r != NULL && r->pResource != NULL)
++    if (pD != NULL && r != NULL && r->pResource != NULL) {
+         ID3D11DeviceContext1_UpdateSubresource(pD->pCtx1, r->pResource,
+             subresource, (const D3D11_BOX *)box, source, rowPitch, depthPitch);
++        tritonSyncSharedDst(pD, r);
++    }
+ }
+ 
+ void APIENTRY
+@@ -2435,10 +2448,12 @@ tritonResourceUpdateSubresourceUP_11_1(D3D10DDI_HDEVICE hDevice,
+     TRITON_DDI_PROGRESS();
+     PTRITON_DEVICE pD = (PTRITON_DEVICE)hDevice.pDrvPrivate;
+     PTRITON_RESOURCE r = (PTRITON_RESOURCE)hResource.pDrvPrivate;
+-    if (pD != NULL && r != NULL && r->pResource != NULL)
++    if (pD != NULL && r != NULL && r->pResource != NULL) {
+         ID3D11DeviceContext1_UpdateSubresource1(pD->pCtx1, r->pResource,
+             subresource, (const D3D11_BOX *)box, source, rowPitch, depthPitch,
+             flags);
++        tritonSyncSharedDst(pD, r);
++    }
+ }
+ 
+ void APIENTRY
+@@ -2454,8 +2469,10 @@ tritonResourceCopy(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE hDst,
+     FD_FIRST_DETAIL("copy: first CopyResource dst=%u %ux%u p%u s%u src=%u %ux%u "
+                     "p%u s%u", FD_RID(dst), FD_RID(src));
+     if (pD != NULL && dst != NULL && src != NULL &&
+-        dst->pResource != NULL && src->pResource != NULL)
++        dst->pResource != NULL && src->pResource != NULL) {
+         ID3D11DeviceContext1_CopyResource(pD->pCtx1, dst->pResource, src->pResource);
++        tritonSyncSharedDst(pD, dst);
++    }
+ }
+ 
+ void APIENTRY
+@@ -2472,10 +2489,12 @@ tritonResourceCopyRegion(D3D10DDI_HDEVICE hDevice,
+     FD_FIRST_DETAIL("copy: first CopySubresourceRegion dst=%u %ux%u p%u s%u src=%u %ux%u "
+                     "p%u s%u", FD_RID(dst), FD_RID(src));
+     if (pD != NULL && dst != NULL && src != NULL &&
+-        dst->pResource != NULL && src->pResource != NULL)
++        dst->pResource != NULL && src->pResource != NULL) {
+         ID3D11DeviceContext1_CopySubresourceRegion(pD->pCtx1, dst->pResource,
+             dstSubresource, x, y, z, src->pResource, srcSubresource,
+             (const D3D11_BOX *)box);
++        tritonSyncSharedDst(pD, dst);
++    }
+ }
+ 
+ void APIENTRY
+@@ -2493,10 +2512,12 @@ tritonResourceCopyRegion_11_1(D3D10DDI_HDEVICE hDevice,
+     FD_FIRST_DETAIL("copy: first CopySubresourceRegion1 dst=%u %ux%u p%u s%u src=%u %ux%u "
+                     "p%u s%u", FD_RID(dst), FD_RID(src));
+     if (pD != NULL && dst != NULL && src != NULL &&
+-        dst->pResource != NULL && src->pResource != NULL)
++        dst->pResource != NULL && src->pResource != NULL) {
+         ID3D11DeviceContext1_CopySubresourceRegion1(pD->pCtx1, dst->pResource,
+             dstSubresource, x, y, z, src->pResource, srcSubresource,
+             (const D3D11_BOX *)box, flags);
++        tritonSyncSharedDst(pD, dst);
++    }
+ }
+ 
+ void APIENTRY
+diff --git a/umd/vendor/triton/triton.h b/umd/vendor/triton/triton.h
+index 157e5010..8b897c5a 100644
+--- a/umd/vendor/triton/triton.h
++++ b/umd/vendor/triton/triton.h
+@@ -191,8 +191,11 @@ typedef struct TRITON_DEVICE {
+     ID3D11Buffer                   *pBlitCB;
+     BOOL                            blitInitFailed;
+     UINT                            GpuGeneration;
++    volatile LONG                   sharedRtvDirty;
+ } TRITON_DEVICE, *PTRITON_DEVICE;
+ 
++HRESULT tritonDeviceFlushAndWait(PTRITON_DEVICE pD);
++
+ /* Present GPU-done gate timing.  DestroyDevice's drain must outlast the gate's
+  * own worst case, so both are derived from these.
+  *
+diff --git a/umd/vendor/triton/tritonView.c b/umd/vendor/triton/tritonView.c
+index 823a7839..bc9625ed 100644
+--- a/umd/vendor/triton/tritonView.c
++++ b/umd/vendor/triton/tritonView.c
+@@ -736,7 +736,12 @@ tritonFlush(D3D10DDI_HDEVICE hDevice)
+     FD_COUNT(FD_C_FLUSH);
+     PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
+     if (!pD || !pD->pCtx1) return;
+-    ID3D11DeviceContext1_Flush(pD->pCtx1);
++    if (InterlockedExchange(&pD->sharedRtvDirty, 0) != 0) {
++        if (tritonDeviceFlushAndWait(pD) == DXGI_ERROR_UNSUPPORTED)
++            ID3D11DeviceContext1_Flush(pD->pCtx1);
++    } else {
++        ID3D11DeviceContext1_Flush(pD->pCtx1);
++    }
+     (void)tritonCheckDeviceRemoved(pD);
+ }
+ 
+@@ -749,7 +754,12 @@ tritonFlush11_1(D3D10DDI_HDEVICE hDevice, UINT FlushFlags)
+     (void)FlushFlags;
+     PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
+     if (!pD || !pD->pCtx1) return FALSE;
+-    ID3D11DeviceContext1_Flush(pD->pCtx1);
++    if (InterlockedExchange(&pD->sharedRtvDirty, 0) != 0) {
++        if (tritonDeviceFlushAndWait(pD) == DXGI_ERROR_UNSUPPORTED)
++            ID3D11DeviceContext1_Flush(pD->pCtx1);
++    } else {
++        ID3D11DeviceContext1_Flush(pD->pCtx1);
++    }
+     if (tritonCheckDeviceRemoved(pD))
+         return FALSE;
+     return TRUE;
+@@ -794,6 +804,8 @@ tritonSetRenderTargets(D3D10DDI_HDEVICE hDevice,
+             ? (PTRITON_RTVIEW)(phRTVs[i].pDrvPrivate)
+             : NULL;
+         aRTV[i] = v ? v->pRTV : NULL;
++        if (v && v->pResource && v->pResource->IsShared && !v->pResource->CreatedAsPrimary)
++            InterlockedExchange(&pD->sharedRtvDirty, 1);
+     }
+ 
+     PTRITON_DSVIEW dsv = (PTRITON_DSVIEW)(hDSV.pDrvPrivate);
+@@ -1566,7 +1578,12 @@ tritonFlush_WDDM2_0(D3D10DDI_HDEVICE hDevice, UINT ContextType, UINT FlushFlags)
+     PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
+     if (!pD) return FALSE;
+     if (pD->pCtx3) {
+-        ID3D11DeviceContext3_Flush1(pD->pCtx3, tritonContextFlagToEnum(ContextType), NULL);
++        if (InterlockedExchange(&pD->sharedRtvDirty, 0) != 0) {
++            if (tritonDeviceFlushAndWait(pD) == DXGI_ERROR_UNSUPPORTED)
++                ID3D11DeviceContext3_Flush1(pD->pCtx3, tritonContextFlagToEnum(ContextType), NULL);
++        } else {
++            ID3D11DeviceContext3_Flush1(pD->pCtx3, tritonContextFlagToEnum(ContextType), NULL);
++        }
+         if (tritonCheckDeviceRemoved(pD))
+             return FALSE;
+         return TRUE;

@@ -7,7 +7,7 @@ Signature   = "$WINDOWS NT$"
 Class       = Display
 ClassGuid   = {4d36e968-e325-11ce-bfc1-08002be10318}
 Provider    = %ProviderString%
-DriverVer   = 12/15/2026,0.9.6.0
+DriverVer   = 12/19/2026,0.9.17.0
 CatalogFile = AppleAgxWddm.cat
 PnpLockdown = 1
 
@@ -20,15 +20,16 @@ DefaultDestDir = 13
 [SourceDisksFiles]
 AppleAgxWddm.sys      = 1,,
 AuroraD3D11Triton.dll = 1,,
+AuroraD3D12.dll       = 1,,
 dxvk_d3d11.dll        = 1,,
 dxvk_dxgi.dll         = 1,,
 vulkan_asahi.dll      = 1,,
 asahi_d3dkmt_icd.json = 1,,
 
 [Manufacturer]
-%StdMfg% = Standard,NT$ARCH$.10.0...26100
+%StdMfg% = Standard,NTARM64.10.0...26100
 
-[Standard.NT$ARCH$.10.0...26100]
+[Standard.NTARM64.10.0...26100]
 %AppleAgxWddm.J715UnifiedDesc% = AppleAgxWddm_J715Unified_Device, ACPI\AURA8132
 
 [AppleAgxWddm_J715Unified_Device.NT]
@@ -47,22 +48,23 @@ AppleAgxWddm.sys
 
 [AppleAgxWddm_UMD]
 AuroraD3D11Triton.dll,,,0
+AuroraD3D12.dll,,,0
 dxvk_d3d11.dll,,,0
 dxvk_dxgi.dll,,,0
 vulkan_asahi.dll,,,0
 asahi_d3dkmt_icd.json,,,0
 
 [AppleAgxWddm_J715Unified_Settings]
-HKR,, AgxwStartMode, %REG_DWORD%, 0x47313752
+HKR,, AgxwStartMode, %REG_DWORD%, 2
 HKR,, AgxwDiagnosticHardwareProfile, %REG_DWORD%, 12
 HKR,, AgxwRenderArm, %REG_DWORD%, 0x47313752
 HKR,, AgxwFirstDrawLift, %REG_DWORD%, 0x4631334A
 HKR,, AgxwFirstDrawAll, %REG_DWORD%, 0x4631334A
 HKR,, AgxwFirstDrawPresent, %REG_DWORD%, 0x4631334A
-HKR,, AgxwFirstDrawLog, %REG_SZ%, "C:\g16test\triton-firstdraw.log"
 HKR,, AgxwSnapshotSlotCache, %REG_DWORD%, 1
-HKR,, InstalledDisplayDrivers, %REG_MULTI_SZ%, AgxwNoUmd,AuroraD3D11Triton,AuroraD3D11Triton,AgxwNoUmd
-HKR,, UserModeDriverName, %REG_MULTI_SZ%, AgxwNoUmd.dll,"%13%\AuroraD3D11Triton.dll","%13%\AuroraD3D11Triton.dll",AgxwNoUmd.dll
+HKR,, AgxwBoostEffortOverride, %REG_DWORD%, 0x8000
+HKR,, InstalledDisplayDrivers, %REG_MULTI_SZ%, AgxwNoUmd,AuroraD3D11Triton,AuroraD3D11Triton,AuroraD3D12
+HKR,, UserModeDriverName, %REG_MULTI_SZ%, AgxwNoUmd.dll,"%13%\AuroraD3D11Triton.dll","%13%\AuroraD3D11Triton.dll","%13%\AuroraD3D12.dll"
 HKR,, VulkanDriverName, %REG_SZ%, "%13%\asahi_d3dkmt_icd.json"
 HKR,, HardwareInformation.AdapterString, %REG_SZ%, "Apple M4 G16G"
 HKR,, HardwareInformation.ChipType, %REG_SZ%, "Apple M4 G16G"

@@ -1,0 +1,133 @@
+diff --git a/drivers/AppleCpuFreqPep/AppleCpuFreqCore.c b/drivers/AppleCpuFreqPep/AppleCpuFreqCore.c
+index 3105f22a..caff0e47 100644
+--- a/drivers/AppleCpuFreqPep/AppleCpuFreqCore.c
++++ b/drivers/AppleCpuFreqPep/AppleCpuFreqCore.c
+@@ -870,11 +870,18 @@ static const APPLE_CPUFREQ_SOC_PROFILE kProfileT8132 = {
+             .Members = 6u,
+             .MinState = 1u,
+             .LowestNonlinearState = 2u,
++#ifdef J715_STATIC_T8132_NO_HVC
++            /* Fanless MacBook Air M4 (J715) without active SMC power limiter:
++             * cap ECPU at state 6 (2496 MHz) to avoid PMU OCP trips under
++             * combined all-core CPU + 10-core GPU load. */
++            .MaxState = 6u,
++#else
+             .MaxState = 8u,
++#endif
+             .SkipStateMask = 0u,
+             .StateTableLen = 9u,
+             .StateMhz = kT8132EcpuMhz,
+-            .ThermalMaxState = { 8u, 6u, 5u, 4u },
++            .ThermalMaxState = { 6u, 6u, 5u, 4u },
+         },
+         {
+             .Name = "PCPU0",
+@@ -885,11 +892,19 @@ static const APPLE_CPUFREQ_SOC_PROFILE kProfileT8132 = {
+             .Members = 4u,
+             .MinState = 1u,
+             .LowestNonlinearState = 2u,
++#ifdef J715_STATIC_T8132_NO_HVC
++            /* Fanless MacBook Air M4 (J715) without active SMC power limiter:
++             * states 19-20 (4416-4464 MHz) are 1-2 core boosts; all 4 P-cores
++             * at 4.46 GHz + 10 GPU cores at 1.47 GHz trips PMU overcurrent
++             * protection (hard power-off). Cap at state 14 (3876 MHz). */
++            .MaxState = 14u,
++#else
+             .MaxState = 20u,
++#endif
+             .SkipStateMask = 0u,
+             .StateTableLen = 21u,
+             .StateMhz = kT8132PcpuMhz,
+-            .ThermalMaxState = { 20u, 14u, 11u, 8u },
++            .ThermalMaxState = { 14u, 12u, 10u, 8u },
+         },
+     },
+     .Thermal = {
+diff --git a/drivers/AppleCpuFreqPep/AppleCpuFreqPep.c b/drivers/AppleCpuFreqPep/AppleCpuFreqPep.c
+index e4ee569f..f1ab5f6d 100644
+--- a/drivers/AppleCpuFreqPep/AppleCpuFreqPep.c
++++ b/drivers/AppleCpuFreqPep/AppleCpuFreqPep.c
+@@ -169,7 +169,7 @@ static const GUID kMaxPowerSavings = {
+ static ULONGLONG
+ QueryAuraHvCaps(VOID)
+ {
+-#if defined(_M_ARM64) && defined(__clang__)
++#if defined(_M_ARM64) && defined(__clang__) && !defined(J715_STATIC_T8132_NO_HVC)
+     register ULONGLONG x0 __asm__("x0") = HV_FB_SHADOW_CTL_MAGIC;
+     register ULONGLONG x1 __asm__("x1") = HV_FB_SHADOW_CTL_QUERY_CAPS;
+     __asm__ __volatile__("hvc #0" : "+r"(x0) : "r"(x1) : "memory");
+@@ -182,7 +182,7 @@ QueryAuraHvCaps(VOID)
+ static ULONGLONG
+ AuraStandbyCtl(ULONGLONG Op)
+ {
+-#if defined(_M_ARM64) && defined(__clang__)
++#if defined(_M_ARM64) && defined(__clang__) && !defined(J715_STATIC_T8132_NO_HVC)
+     register ULONGLONG x0 __asm__("x0") = HV_STANDBY_CTL_MAGIC;
+     register ULONGLONG x1 __asm__("x1") = Op;
+     __asm__ __volatile__("hvc #0" : "+r"(x0) : "r"(x1) : "memory");
+@@ -196,7 +196,7 @@ AuraStandbyCtl(ULONGLONG Op)
+ static ULONGLONG
+ AuraSleepCtl(ULONGLONG Op)
+ {
+-#if defined(_M_ARM64) && defined(__clang__)
++#if defined(_M_ARM64) && defined(__clang__) && !defined(J715_STATIC_T8132_NO_HVC)
+     register ULONGLONG x0 __asm__("x0") = HV_AURASLP_MAGIC;
+     register ULONGLONG x1 __asm__("x1") = Op;
+     __asm__ __volatile__("dsb sy\n\thvc #0" : "+r"(x0) : "r"(x1) : "memory");
+@@ -249,7 +249,7 @@ PlatformIdleLeave(VOID)
+ static VOID
+ ExecuteAuraDeepWfi(VOID)
+ {
+-#if defined(_M_ARM64) && defined(__clang__)
++#if defined(_M_ARM64) && defined(__clang__) && !defined(J715_STATIC_T8132_NO_HVC)
+     register ULONGLONG x0 __asm__("x0") = HV_DEEP_WFI_MAGIC;
+     register ULONGLONG x1 __asm__("x1") = HV_DEEP_WFI_ENTER;
+     __asm__ __volatile__("dsb sy\n\thvc #0" : "+r"(x0) : "r"(x1) : "memory");
+@@ -301,6 +301,11 @@ ReadAuraAdtPa(VOID)
+ static const APPLE_CPUFREQ_SOC_PROFILE *
+ DetectSocProfileFromAdt(VOID)
+ {
++#ifdef J715_STATIC_T8132_NO_HVC
++    if (!AppleCpuFreqResolveProfileFromAdt(0x8132u, NULL, 0u, &gResolvedProfile))
++        return AppleCpuFreqProfileForChipId(0x8132u);
++    return &gResolvedProfile.Profile;
++#else
+     PHYSICAL_ADDRESS pa;
+     const uint8_t *adt;
+     uint32_t chipId;
+@@ -332,6 +337,7 @@ DetectSocProfileFromAdt(VOID)
+     if (!resolved)
+         return NULL;
+     return &gResolvedProfile.Profile;
++#endif
+ }
+ 
+ typedef struct _LPM_ADT_QUERY {
+@@ -370,14 +376,17 @@ LpmAdtCallback(const char *const *Path, const uint32_t *PathLen, uint32_t Depth,
+ static VOID
+ ReadLowPowerParamsFromAdt(ULONG *OutMhz, ULONG *OutTargetMw)
+ {
++    *OutMhz = 0u;
++    *OutTargetMw = 0u;
++#ifdef J715_STATIC_T8132_NO_HVC
++    return;
++#else
+     PHYSICAL_ADDRESS pa;
+     const uint8_t *adt;
+     uint32_t bytes;
+     LPM_ADT_QUERY q;
+ 
+     RtlZeroMemory(&q, sizeof(q));
+-    *OutMhz = 0u;
+-    *OutTargetMw = 0u;
+     bytes = AppleAdtMapBytesForChip(gProfile->ChipId);
+     {
+         uint64_t adtPa = ReadAuraAdtPa();
+@@ -392,6 +401,7 @@ ReadLowPowerParamsFromAdt(ULONG *OutMhz, ULONG *OutTargetMw)
+         *OutMhz = (ULONG)q.Mhz;
+     if (q.TargetMw >= 1000u && q.TargetMw <= 100000u)
+         *OutTargetMw = (ULONG)q.TargetMw;
++#endif
+ }
+ 
+ static ULONGLONG
