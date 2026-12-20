@@ -1,6 +1,7 @@
 MIT License
 
-Copyright (c) 2026 Ruslan Mamoika
+Copyright (c) 2026 Windows on Apple Silicon M4 (J715/T8132) Contributors
+Copyright (c) 2026 Aurora Silicon Contributors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -19,3 +20,15 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+---
+
+IMPORTANT LICENSING NOTICE:
+Per-file SPDX-License-Identifier headers and component NOTICE/LICENSE files
+always take precedence over this repository-level MIT license. In particular:
+- Patches for aurora-silicon/aura (patches/aura/) are subject to GPL-2.0-only
+  (for Aurora contributions) and MIT (for inherited m1n1 portions).
+- Patches for aurora-silicon/mu (patches/mu/) are subject to BSD-2-Clause-Patent
+  (and conjunctive GPL-2.0 obligations for specific DXE modules).
+- Dual-licensed driver files (GPL-2.0-only OR MIT) preserve their exact SPDX
+  headers. See THIRD_PARTY_LICENSES.md and the LICENSES/ directory for details.

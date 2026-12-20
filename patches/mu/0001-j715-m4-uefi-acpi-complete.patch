@@ -1,0 +1,4039 @@
+diff --git a/Platform/GenericBoardPkg/AcpiTables/DSDT.asl b/Platform/GenericBoardPkg/AcpiTables/DSDT.asl
+index f2dafc7..ec47992 100644
+--- a/Platform/GenericBoardPkg/AcpiTables/DSDT.asl
++++ b/Platform/GenericBoardPkg/AcpiTables/DSDT.asl
+@@ -105,6 +105,36 @@ DefinitionBlock ("DSDT.aml", "DSDT", 0x02, "Apple", "GENBOARD", 0x00000001) {
+         }
+ #endif
+ 
++        // Carrier-emulated AHCI 1.3.1 HBA (HV_AHCI_ABAR = 0xF40000000, SPI 990).
++        // _CLS 01/06/01 binds Windows inbox storahci.sys with zero custom drivers.
++        Device (AHC0) {
++            Name (_HID, "NTAS2010")
++            Name (_UID, Zero)
++            Name (_CLS, Package (0x03) { 0x01, 0x06, 0x01 })
++            Name (_CCA, One)
++            Name (_STA, 0x0F)
++            Name (_CRS, ResourceTemplate () {
++                QWordMemory (ResourceConsumer, PosDecode, MinFixed, MaxFixed,
++                    NonCacheable, ReadWrite, 0,
++                    0xF40000000, 0xF40003FFF, 0, 0x4000)
++                Interrupt (ResourceConsumer, Level, ActiveHigh, Exclusive) {990}
++            })
++        }
++
++        // usb-drd1 (left-rear USB-C) xHCI controller for Windows inbox USBXHCI.SYS.
++        Device (XHC1) {
++            Name (_HID, "PNP0D10")
++            Name (_UID, One)
++            Name (_CCA, One)
++            Name (_STA, 0x0F)
++            Name (_CRS, ResourceTemplate () {
++                QWordMemory (ResourceConsumer, PosDecode, MinFixed, MaxFixed,
++                    NonCacheable, ReadWrite, 0,
++                    0x40A280000, 0x40A287FFF, 0, 0x8000)
++                Interrupt (ResourceConsumer, Level, ActiveHigh, Exclusive) {995}
++            })
++        }
++
+         //
+         // The processor containers are not here. They are the die's topology,
+         // not the board's, so the SoC family package emits them as its own SSDT
+diff --git a/Platform/GenericBoardPkg/GenericBoardPkg.dsc.inc b/Platform/GenericBoardPkg/GenericBoardPkg.dsc.inc
+index 913c1af..3cf72ea 100644
+--- a/Platform/GenericBoardPkg/GenericBoardPkg.dsc.inc
++++ b/Platform/GenericBoardPkg/GenericBoardPkg.dsc.inc
+@@ -24,6 +24,13 @@
+ #
+ 
+ [PcdsFixedAtBuild.common]
++  # AcpiPlatformDxe finds the board tables by this file GUID. The package
++  # default is the 3ff4732c-... GUID every measured board package uses, but
++  # GenericBoardPkg/AcpiTables/DeviceAcpiTables.inf is 6d2f5c8a-..., so without
++  # this the driver ASSERTs with "Failed to locate device specific tables"
++  # (found by running the J715 DXE smoke firmware in Unicorn).
++  gAppleSiliconPkgTokenSpaceGuid.PcdDeviceAcpiTableStorageFile|{ 0x8a, 0x5c, 0x2f, 0x6d, 0x47, 0x1b, 0x93, 0x5c, 0x9f, 0x2e, 0x3a, 0x71, 0xc4, 0xd8, 0x0e, 0x15 }
++
+   gAppleSiliconPkgTokenSpaceGuid.PcdAppleNumDwc3Controllers|0
+   gAppleSiliconPkgTokenSpaceGuid.PcdAppleNumDwc3Darts|0
+   gAppleSiliconPkgTokenSpaceGuid.PcdAppleUsb3PipeSwitchPortMask|0
+diff --git a/Platform/MacBookAir15M4Pkg/AcpiTables/BAT.asl b/Platform/MacBookAir15M4Pkg/AcpiTables/BAT.asl
+new file mode 100644
+index 0000000..2fd0162
+--- /dev/null
++++ b/Platform/MacBookAir15M4Pkg/AcpiTables/BAT.asl
+@@ -0,0 +1,49 @@
++/** @file
++  J715 (Mac16,13 / T8132 / M4) SMC-backed battery ACPI device (BAT0 / NTAS0053).
++
++  Empty _CRS by design: SMC MMIO windows stay exclusively owned by \_SB.SMCG
++  (NTAS0052). AppleSmcBattery opens SMCG's device interface to query read-only
++  battery and charger keys (B0xx / BNCB).
++
++  SPDX-License-Identifier: MIT
++**/
++
++DefinitionBlock ("BAT.aml", "SSDT", 2, "NTASI ", "J715BAT ", 0x00000001)
++{
++    Scope (\_SB)
++    {
++        Device (BAT0)
++        {
++            Name (_HID, "NTAS0053")
++            Name (_UID, Zero)
++            Name (_CCA, Zero)
++
++            Method (_STA, 0, NotSerialized)
++            {
++                Return (0x0F)
++            }
++
++            Name (_CRS, ResourceTemplate ()
++            {
++            })
++
++            Name (_DSD, Package ()
++            {
++                ToUUID ("daffd814-6eba-4d8c-8a91-bc9bbf4aa301"),
++                Package ()
++                {
++                    Package () { "ntasp,battery-index", 0 },
++                    Package () { "ntasp,smc-transport-owner-hid", 0x52 },
++                    Package () { "ntasp,smc-rtkit-endpoint", 0x20 },
++                    Package () { "ntasp,battery-nominal-cell-mv", 3800 },
++                    Package () { "ntasp,battery-poll-idle-ms", 30000 },
++                    Package () { "ntasp,battery-poll-active-ms", 10000 },
++                    Package () { "ntasp,battery-poll-low-ms", 5000 },
++                    Package () { "ntasp,battery-interrupt-count", 0 },
++                    Package () { "ntasp,battery-memory-windows", 0 },
++                    Package () { "ntasp,battery-write-keys-allowed", 0 }
++                }
++            })
++        }
++    }
++}
+diff --git a/Platform/MacBookAir15M4Pkg/AcpiTables/DeviceAcpiTables.inf b/Platform/MacBookAir15M4Pkg/AcpiTables/DeviceAcpiTables.inf
+new file mode 100644
+index 0000000..0c7be0b
+--- /dev/null
++++ b/Platform/MacBookAir15M4Pkg/AcpiTables/DeviceAcpiTables.inf
+@@ -0,0 +1,50 @@
++## @file
++#  Shared board tables and the J715 MTP SSDT.
++#  SPDX-License-Identifier: BSD-2-Clause-Patent
++##
++
++[Defines]
++  INF_VERSION                    = 0x00010005
++  BASE_NAME                      = DeviceAcpiTables
++  FILE_GUID                      = 6d2f5c8a-1b47-5c93-9f2e-3a71c4d80e15
++  MODULE_TYPE                    = USER_DEFINED
++  VERSION_STRING                 = 1.0
++
++[Sources]
++  ../../GenericBoardPkg/AcpiTables/DBG2.aslc
++  ../../GenericBoardPkg/AcpiTables/MCFG.aslc
++  ../../GenericBoardPkg/AcpiTables/DSDT.asl
++  MTP.asl
++  KBL.asl
++  SMCG.asl
++  BAT.asl
++
++[Packages]
++  ArmPkg/ArmPkg.dec
++  ArmPlatformPkg/ArmPlatformPkg.dec
++  EmbeddedPkg/EmbeddedPkg.dec
++  MdePkg/MdePkg.dec
++  MdeModulePkg/MdeModulePkg.dec
++  AppleSiliconPkg/AppleSiliconPkg.dec
++
++[FixedPcd]
++  gEfiMdeModulePkgTokenSpaceGuid.PcdAcpiDefaultCreatorId
++  gEfiMdeModulePkgTokenSpaceGuid.PcdAcpiDefaultCreatorRevision
++  gEfiMdeModulePkgTokenSpaceGuid.PcdAcpiDefaultOemId
++  gEfiMdeModulePkgTokenSpaceGuid.PcdAcpiDefaultOemTableId
++  gEfiMdeModulePkgTokenSpaceGuid.PcdAcpiDefaultOemRevision
++  gArmTokenSpaceGuid.PcdPciBusMin
++  gArmTokenSpaceGuid.PcdPciBusMax
++  gArmTokenSpaceGuid.PcdPciMmio32Base
++  gArmTokenSpaceGuid.PcdPciMmio32Size
++  gEfiMdePkgTokenSpaceGuid.PcdPciMmio32Translation
++  gEfiMdePkgTokenSpaceGuid.PcdPciMmio64Translation
++  gArmTokenSpaceGuid.PcdPciMmio64Base
++  gArmTokenSpaceGuid.PcdPciMmio64Size
++  gEfiMdePkgTokenSpaceGuid.PcdPciExpressBaseAddress
++  gAppleSiliconPkgTokenSpaceGuid.PcdPciExpressBarSize
++  gAppleSiliconPkgTokenSpaceGuid.PcdPciExpressBarLimit
++  gAppleSiliconPkgTokenSpaceGuid.PcdPciBusCount
++  gAppleSiliconPkgTokenSpaceGuid.PcdPciMmio32Limit
++  gAppleSiliconPkgTokenSpaceGuid.PcdPciMmio64Limit
++  gAppleSiliconPkgTokenSpaceGuid.PcdAppleUartBase
+diff --git a/Platform/MacBookAir15M4Pkg/AcpiTables/KBL.asl b/Platform/MacBookAir15M4Pkg/AcpiTables/KBL.asl
+new file mode 100644
+index 0000000..2fe08f0
+--- /dev/null
++++ b/Platform/MacBookAir15M4Pkg/AcpiTables/KBL.asl
+@@ -0,0 +1,74 @@
++/** @file
++  J715 (Mac16,13 / T8132 / M4) internal keyboard backlight (FPWM1) ACPI device.
++
++  Verified from live J715 IODeviceTree:
++    /arm-io/ranges[0]        = 0x200000000
++    /arm-io/fpwm1 reg        = <0x1AD044000 0x4000> -> 0x3AD044000
++    /arm-io/fpwm1 clock-gate = <0x3C> (FPWM1, parent SIO 0x39)
++    /arm-io/pmgr psreg[2]    = 0x380700200 + (0x0F << 3) -> PS_FPWM1 = 0x380700278
++
++  SPDX-License-Identifier: MIT
++**/
++
++DefinitionBlock ("KBL.aml", "SSDT", 0x02, "Apple", "J715KBL ", 0x00000001)
++{
++    Scope (\_SB)
++    {
++        Device (KBL0)
++        {
++            Name (_HID, "NTAS0051")
++            Name (_UID, Zero)
++            Name (_CCA, One)
++
++            Name (_CRS, ResourceTemplate ()
++            {
++                // Window 0: fpwm1 register block
++                QWordMemory (
++                    ResourceConsumer,
++                    PosDecode,
++                    MinFixed,
++                    MaxFixed,
++                    NonCacheable,
++                    ReadWrite,
++                    0x0000000000000000,
++                    0x00000003AD044000,
++                    0x00000003AD047FFF,
++                    0x0000000000000000,
++                    0x0000000000004000
++                    )
++                // Window 1: PMGR exact PS_FPWM1 register (4 bytes)
++                QWordMemory (
++                    ResourceConsumer,
++                    PosDecode,
++                    MinFixed,
++                    MaxFixed,
++                    NonCacheable,
++                    ReadWrite,
++                    0x0000000000000000,
++                    0x0000000380700278,
++                    0x000000038070027B,
++                    0x0000000000000000,
++                    0x0000000000000004
++                    )
++            })
++
++            Name (_DSD, Package ()
++            {
++                ToUUID ("daffd814-6eba-4d8c-8a91-bc9bbf4aa301"),
++                Package ()
++                {
++                    Package () { "ntasp,kbl-pwm-clock-hz", 24000000 },
++                    Package () { "ntasp,kbl-pwm-period-ns", 40000 },
++                    Package () { "ntasp,kbl-max-brightness", 255 },
++                    Package () { "ntasp,preboot-owner", "none" },
++                    Package () { "ntasp,preboot-handoff-required", Zero }
++                }
++            })
++
++            Method (_STA, 0, NotSerialized)
++            {
++                Return (0x0F)
++            }
++        }
++    }
++}
+diff --git a/Platform/MacBookAir15M4Pkg/AcpiTables/MTP.asl b/Platform/MacBookAir15M4Pkg/AcpiTables/MTP.asl
+new file mode 100644
+index 0000000..9b6582c
+--- /dev/null
++++ b/Platform/MacBookAir15M4Pkg/AcpiTables/MTP.asl
+@@ -0,0 +1,36 @@
++/** @file
++  J715 MTP transport for the built-in keyboard and trackpad.
++
++  SPDX-License-Identifier: BSD-2-Clause-Patent
++**/
++
++DefinitionBlock ("MTP.aml", "SSDT", 0x02, "Apple", "J715MTP", 0x00000001) {
++    Scope (\_SB) {
++        Device (MTP0) {
++            Name (_HID, "NTAS0050")
++            Name (_UID, Zero)
++            Name (_CCA, One)
++            Name (_STA, 0x0F)
++
++            // AppleMtpHid expects DockChannel IRQ, FIFO configuration and
++            // FIFO data before the staging resource, followed by one IRQ.
++            Name (_CRS, ResourceTemplate () {
++                QWordMemory (ResourceConsumer, PosDecode, MinFixed, MaxFixed,
++                    NonCacheable, ReadWrite, 0,
++                    0x394B14000, 0x394B14FFF, 0, 0x1000)
++                QWordMemory (ResourceConsumer, PosDecode, MinFixed, MaxFixed,
++                    NonCacheable, ReadWrite, 0,
++                    0x394B30000, 0x394B30FFF, 0, 0x1000)
++                QWordMemory (ResourceConsumer, PosDecode, MinFixed, MaxFixed,
++                    NonCacheable, ReadWrite, 0,
++                    0x394B34000, 0x394B34FFF, 0, 0x1000)
++                // Aura maps guest IPA and MTP DART address 0x01800000
++                // to the same host backing. Windows uses the IPA for CPU access.
++                QWordMemory (ResourceConsumer, PosDecode, MinFixed, MaxFixed,
++                    NonCacheable, ReadWrite, 0,
++                    0x01800000, 0x018FFFFF, 0, 0x100000)
++                Interrupt (ResourceConsumer, Level, ActiveHigh, Exclusive) {991}
++            })
++        }
++    }
++}
+diff --git a/Platform/MacBookAir15M4Pkg/AcpiTables/SMCG.asl b/Platform/MacBookAir15M4Pkg/AcpiTables/SMCG.asl
+new file mode 100644
+index 0000000..205e41e
+--- /dev/null
++++ b/Platform/MacBookAir15M4Pkg/AcpiTables/SMCG.asl
+@@ -0,0 +1,83 @@
++/** @file
++  J715 (Mac16,13 / T8132 / M4) SMC GPIO & RTKit SMC transport (NTAS0052).
++
++  Verified from live J715 IODeviceTree:
++    /arm-io/ranges[0]       = 0x200000000
++    /arm-io/smc reg[0]      = 0x18C600000 -> 0x38C600000 (ASC + mailbox at +0x8000)
++    /arm-io/smc/iop-smc-nub = region-base 0x38DE00000, region-size 0x100000
++
++  Polled transport (no interrupts published) so AppleSmcGpio and AppleSmcBattery
++  (BAT0 / NTAS0053) can query the live iBoot-owned SMC safely.
++
++  SPDX-License-Identifier: MIT
++**/
++
++DefinitionBlock ("SMCG.aml", "SSDT", 2, "NTASI ", "SMCGPIO ", 0x00000001)
++{
++    Scope (\_SB)
++    {
++        Device (SMCG)
++        {
++            Name (_HID, "NTAS0052")
++            Name (_UID, Zero)
++            Name (_CCA, Zero)
++
++            Method (_STA, 0, NotSerialized)
++            {
++                Return (0x0F)
++            }
++
++            Name (_CRS, ResourceTemplate ()
++            {
++                // SMC ASC CPU block plus its mailbox at +0x8000.
++                QWordMemory (
++                    ResourceConsumer,
++                    PosDecode,
++                    MinFixed,
++                    MaxFixed,
++                    NonCacheable,
++                    ReadWrite,
++                    0x0000000000000000,
++                    0x000000038C600000,
++                    0x000000038C60BFFF,
++                    0x0000000000000000,
++                    0x000000000000C000
++                    )
++                // SMC coprocessor SRAM (1 MiB on J715).
++                QWordMemory (
++                    ResourceConsumer,
++                    PosDecode,
++                    MinFixed,
++                    MaxFixed,
++                    NonCacheable,
++                    ReadWrite,
++                    0x0000000000000000,
++                    0x000000038DE00000,
++                    0x000000038DEFFFFF,
++                    0x0000000000000000,
++                    0x0000000000100000
++                    )
++            })
++
++            Name (_DSD, Package ()
++            {
++                ToUUID ("daffd814-6eba-4d8c-8a91-bc9bbf4aa301"),
++                Package ()
++                {
++                    Package () { "ntasp,smc-asc-base", 0x000000038C600000 },
++                    Package () { "ntasp,smc-asc-size", 0x4000 },
++                    Package () { "ntasp,smc-mailbox-base", 0x000000038C608000 },
++                    Package () { "ntasp,smc-mailbox-size", 0x4000 },
++                    Package () { "ntasp,smc-sram-base", 0x000000038DE00000 },
++                    Package () { "ntasp,smc-sram-size", 0x100000 },
++                    Package () { "ntasp,smc-rtkit-endpoint", 0x20 },
++                    Package () { "ntasp,smc-gpio-key-format", "gP%02x" },
++                    Package () { "ntasp,smc-gpio-cmd-output", 0x01000000 },
++                    Package () { "ntasp,smc-gpio-pin-afe-reset", 28 },
++                    Package () { "ntasp,smc-gpio-pin-stm-reset", 29 },
++                    Package () { "ntasp,preboot-owner", "iBoot" }
++                }
++            })
++        }
++    }
++}
+diff --git a/Platform/MacBookAir15M4Pkg/Application/J715BdsSmokeApp/J715BdsSmokeApp.c b/Platform/MacBookAir15M4Pkg/Application/J715BdsSmokeApp/J715BdsSmokeApp.c
+new file mode 100644
+index 0000000..6610b46
+--- /dev/null
++++ b/Platform/MacBookAir15M4Pkg/Application/J715BdsSmokeApp/J715BdsSmokeApp.c
+@@ -0,0 +1,691 @@
++/** @file
++  J715 BDS + EFI application smoke under the Aura hypervisor.
++
++  A separate ARM64 UEFI application, stored as its own file in the firmware
++  volume. Nothing calls it directly: the BDS boot manager boots it through
++  the J715_BDS_SMOKE priority boot option in DeviceBootManagerLib, so getting
++  here at all proves BdsDxe, EfiBootManagerBoot, LoadImage and StartImage.
++
++  It then checks, at TPL_APPLICATION as a real OS loader would run:
++
++    - gST/gBS/gRT table signatures, pool and page allocation
++    - GetMemoryMap: well-formed, non-empty, with conventional memory, and
++      containing the app's own image
++    - a 100 ms timer event through WaitForEvent (blocking wait needs timer
++      interrupts and the TPL machinery)
++    - its own EFI_LOADED_IMAGE_PROTOCOL
++    - a census of Block I/O and Simple File System handles and of the ACPI
++      2.0 XSDT, which says what a Windows Boot Manager would find today
++
++  The results go to the shared record (J715SmokeRecord.h); Aura reads it after
++  PSCI SYSTEM_OFF and prints the verdict. Block I/O and Simple File System
++  counts are reported, not required: the smoke firmware carries no storage
++  driver yet.
++
++  Built a second time as J715RamDiskBootApp (J715_RAMDISK_BOOT_APP): that
++  copy is not in the firmware volume but is \EFI\BOOT\BOOTAA64.EFI on a
++  GPT + FAT32 RAM disk (Tools/j715-ramdisk-smoke.py), which
++  BootRamdiskHelperDxe registers and selects with BootNext, the same way it
++  will boot Windows media. Before the checks above it also proves where it
++  came from: the VirtualDisk/HD(1,GPT) device path, its own file path, the
++  partition's Block I/O, and a multi-cluster file read through the FAT
++  driver.
++
++  Copyright (c) 2026 Aurora Silicon
++  SPDX-License-Identifier: BSD-2-Clause-Patent
++**/
++
++#include <Uefi.h>
++#include <IndustryStandard/Acpi.h>
++#include <Guid/Acpi.h>
++#include <Library/BaseLib.h>
++#include <Library/BaseMemoryLib.h>
++#include <Library/CacheMaintenanceLib.h>
++#include <Library/DebugLib.h>
++#include <Library/MemoryAllocationLib.h>
++#include <Library/PcdLib.h>
++#include <Library/PrintLib.h>
++#include <Library/TimerLib.h>
++#include <Library/UefiBootServicesTableLib.h>
++#include <Library/UefiLib.h>
++#include <Library/UefiRuntimeServicesTableLib.h>
++#if defined (J715_RAMDISK_BOOT_APP)
++  #include <Guid/FileInfo.h>
++  #include <Library/DevicePathLib.h>
++  #include <Protocol/DevicePath.h>
++#endif
++#include <Protocol/BlockIo.h>
++#include <Protocol/LoadedImage.h>
++#include <Protocol/SimpleFileSystem.h>
++
++#include "../../Include/J715SmokeRecord.h"
++
++#define J715_APP_TIMER_WAIT_US    (5 * 1000 * 1000)   // wait for the driver's timer stage
++#define J715_APP_RESULT_STALL     (8 * 1000 * 1000)   // keep the verdict on screen
++#define J715_APP_WAIT_EVENT_100NS (100 * 1000 * 10)   // 100 ms
++
++STATIC volatile J715_SMOKE_RECORD  *mRecord;
++
++STATIC
++VOID
++J715AppFlush (
++  VOID
++  )
++{
++  WriteBackDataCacheRange ((VOID *)mRecord, sizeof (*mRecord));
++}
++
++STATIC
++VOID
++J715AppSetStage (
++  IN UINT64  Stage
++  )
++{
++  mRecord->Stage = Stage;
++  J715AppFlush ();
++  DEBUG ((DEBUG_ERROR, "J715 BDS SMOKE: stage 0x%lx failures 0x%lx\n", Stage, mRecord->BdsFailures));
++}
++
++STATIC
++VOID
++J715AppFail (
++  IN UINT64        Bit,
++  IN CONST CHAR16  *What
++  )
++{
++  mRecord->BdsFailures |= Bit;
++  J715AppFlush ();
++  Print (L"  FAIL: %s\r\n", What);
++}
++
++/**
++  Elapsed milliseconds of the architectural counter, independent of the
++  timer interrupt path being tested.
++**/
++STATIC
++UINT64
++J715AppCounterMs (
++  VOID
++  )
++{
++  return DivU64x32 (GetTimeInNanoSecond (GetPerformanceCounter ()), 1000 * 1000);
++}
++
++STATIC
++VOID
++J715AppCheckServices (
++  IN EFI_HANDLE  ImageHandle
++  )
++{
++  EFI_STATUS                 Status;
++  VOID                       *Pool;
++  EFI_PHYSICAL_ADDRESS       Pages;
++  UINTN                      MapSize;
++  EFI_MEMORY_DESCRIPTOR      *Map;
++  EFI_MEMORY_DESCRIPTOR      *Desc;
++  UINTN                      MapKey;
++  UINTN                      DescSize;
++  UINT32                     DescVersion;
++  UINTN                      Index;
++  UINTN                      Entries;
++  UINT64                     Conventional;
++  BOOLEAN                    ImageMapped;
++  EFI_LOADED_IMAGE_PROTOCOL  *LoadedImage;
++  EFI_EVENT                  Event;
++  UINT64                     Start;
++  UINT64                     Elapsed;
++
++  //
++  // Table headers.
++  //
++  if ((gST->Hdr.Signature != EFI_SYSTEM_TABLE_SIGNATURE) ||
++      (gBS->Hdr.Signature != EFI_BOOT_SERVICES_SIGNATURE) ||
++      (gRT->Hdr.Signature != EFI_RUNTIME_SERVICES_SIGNATURE))
++  {
++    J715AppFail (J715_BDS_FAIL_TABLE_HEADERS, L"system/boot/runtime table signature");
++  }
++
++  //
++  // Pool and pages.
++  //
++  Pool = AllocatePool (64 * 1024);
++  if (Pool == NULL) {
++    J715AppFail (J715_BDS_FAIL_POOL, L"AllocatePool(64 KiB)");
++  } else {
++    SetMem (Pool, 64 * 1024, 0xA5);
++    FreePool (Pool);
++  }
++
++  Status = gBS->AllocatePages (AllocateAnyPages, EfiLoaderData, 16, &Pages);
++  if (EFI_ERROR (Status)) {
++    J715AppFail (J715_BDS_FAIL_PAGES, L"AllocatePages(16)");
++  } else {
++    ZeroMem ((VOID *)(UINTN)Pages, EFI_PAGES_TO_SIZE (16));
++    gBS->FreePages (Pages, 16);
++  }
++
++  //
++  // Loaded image: BDS must have handed us a real image handle.
++  //
++  LoadedImage = NULL;
++  Status      = gBS->HandleProtocol (ImageHandle, &gEfiLoadedImageProtocolGuid, (VOID **)&LoadedImage);
++  if (EFI_ERROR (Status) || (LoadedImage == NULL) || (LoadedImage->ImageBase == NULL) ||
++      (LoadedImage->ImageCodeType != EfiLoaderCode))
++  {
++    J715AppFail (J715_BDS_FAIL_LOADED_IMAGE, L"EFI_LOADED_IMAGE_PROTOCOL");
++    LoadedImage = NULL;
++  } else {
++    mRecord->ImageBase = (UINT64)(UINTN)LoadedImage->ImageBase;
++    Print (L"  Loaded image: 0x%lx, %lu bytes, code type %u\r\n",
++           mRecord->ImageBase, LoadedImage->ImageSize, LoadedImage->ImageCodeType);
++  }
++
++  //
++  // Memory map, the way an OS loader reads it: size probe, then a buffer
++  // with slack because the allocation itself can add a descriptor.
++  //
++  MapSize = 0;
++  Map     = NULL;
++  Status  = gBS->GetMemoryMap (&MapSize, NULL, &MapKey, &DescSize, &DescVersion);
++  if (Status == EFI_BUFFER_TOO_SMALL) {
++    MapSize += 8 * DescSize;
++    Map      = AllocatePool (MapSize);
++    if (Map != NULL) {
++      Status = gBS->GetMemoryMap (&MapSize, Map, &MapKey, &DescSize, &DescVersion);
++    }
++  }
++
++  if (EFI_ERROR (Status) || (Map == NULL) || (DescSize < sizeof (EFI_MEMORY_DESCRIPTOR)) ||
++      (DescVersion != EFI_MEMORY_DESCRIPTOR_VERSION))
++  {
++    J715AppFail (J715_BDS_FAIL_MEMORY_MAP, L"GetMemoryMap");
++  } else {
++    Entries      = MapSize / DescSize;
++    Conventional = 0;
++    ImageMapped  = FALSE;
++    for (Index = 0, Desc = Map; Index < Entries; Index++, Desc = NEXT_MEMORY_DESCRIPTOR (Desc, DescSize)) {
++      if (Desc->Type == EfiConventionalMemory) {
++        Conventional += Desc->NumberOfPages;
++      }
++
++      if ((LoadedImage != NULL) &&
++          ((UINT64)(UINTN)LoadedImage->ImageBase >= Desc->PhysicalStart) &&
++          ((UINT64)(UINTN)LoadedImage->ImageBase < Desc->PhysicalStart + EFI_PAGES_TO_SIZE (Desc->NumberOfPages)))
++      {
++        ImageMapped = (Desc->Type == EfiLoaderCode);
++      }
++    }
++
++    mRecord->MemoryMapEntries  = (UINT32)Entries;
++    mRecord->ConventionalPages = Conventional;
++    Print (L"  Memory map: %u descriptors (v%u, %u bytes each), %lu MiB conventional\r\n",
++           (UINT32)Entries, DescVersion, (UINT32)DescSize, Conventional / 256);
++    if ((Entries == 0) || (Conventional == 0) || ((LoadedImage != NULL) && !ImageMapped)) {
++      J715AppFail (J715_BDS_FAIL_MEMORY_MAP, L"memory map contents (empty, no free memory, or image not LoaderCode)");
++    }
++  }
++
++  if (Map != NULL) {
++    FreePool (Map);
++  }
++
++  //
++  // Blocking wait on a timer event: what every boot manager UI and OS loader
++  // timeout does. Measured with the counter, not with the timer under test.
++  //
++  Status = gBS->CreateEvent (EVT_TIMER, TPL_CALLBACK, NULL, NULL, &Event);
++  if (!EFI_ERROR (Status)) {
++    Status = gBS->SetTimer (Event, TimerRelative, J715_APP_WAIT_EVENT_100NS);
++    if (!EFI_ERROR (Status)) {
++      Start   = J715AppCounterMs ();
++      Status  = gBS->WaitForEvent (1, &Event, &Index);
++      Elapsed = J715AppCounterMs () - Start;
++      mRecord->WaitEventMs = (UINT32)Elapsed;
++      Print (L"  WaitForEvent(100 ms timer): %r after %lu ms\r\n", Status, Elapsed);
++      if (EFI_ERROR (Status) || (Elapsed < 90) || (Elapsed > 1000)) {
++        J715AppFail (J715_BDS_FAIL_WAIT_EVENT, L"WaitForEvent timing");
++      }
++    }
++
++    gBS->CloseEvent (Event);
++  }
++
++  if (EFI_ERROR (Status)) {
++    J715AppFail (J715_BDS_FAIL_WAIT_EVENT, L"CreateEvent/SetTimer/WaitForEvent");
++  }
++}
++
++STATIC
++VOID
++J715AppCensus (
++  VOID
++  )
++{
++  UINTN                                         Count;
++  EFI_HANDLE                                    *Handles;
++  UINTN                                         Index;
++  EFI_ACPI_2_0_ROOT_SYSTEM_DESCRIPTION_POINTER  *Rsdp;
++  EFI_ACPI_DESCRIPTION_HEADER                   *Xsdt;
++  EFI_ACPI_DESCRIPTION_HEADER                   *Table;
++  UINT64                                        Entry;
++  UINTN                                         Entries;
++  CHAR16                                        Line[160];
++  UINTN                                         Used;
++
++  Count = 0;
++  if (!EFI_ERROR (gBS->LocateHandleBuffer (ByProtocol, &gEfiBlockIoProtocolGuid, NULL, &Count, &Handles))) {
++    FreePool (Handles);
++  }
++
++  mRecord->BlockIoHandles = (UINT32)Count;
++
++  Count = 0;
++  if (!EFI_ERROR (gBS->LocateHandleBuffer (ByProtocol, &gEfiSimpleFileSystemProtocolGuid, NULL, &Count, &Handles))) {
++    FreePool (Handles);
++  }
++
++  mRecord->FileSystemHandles = (UINT32)Count;
++#if defined (J715_RAMDISK_BOOT_APP)
++  Print (L"  Block I/O handles: %u, Simple File System handles: %u\r\n",
++         mRecord->BlockIoHandles, mRecord->FileSystemHandles);
++#else
++  Print (L"  Block I/O handles: %u, Simple File System handles: %u (no storage driver in this firmware)\r\n",
++         mRecord->BlockIoHandles, mRecord->FileSystemHandles);
++#endif
++
++  Rsdp = NULL;
++  for (Index = 0; Index < gST->NumberOfTableEntries; Index++) {
++    if (CompareGuid (&gST->ConfigurationTable[Index].VendorGuid, &gEfiAcpi20TableGuid)) {
++      Rsdp = gST->ConfigurationTable[Index].VendorTable;
++      break;
++    }
++  }
++
++  if ((Rsdp == NULL) || (Rsdp->Signature != EFI_ACPI_2_0_ROOT_SYSTEM_DESCRIPTION_POINTER_SIGNATURE) ||
++      (Rsdp->Revision < EFI_ACPI_2_0_ROOT_SYSTEM_DESCRIPTION_POINTER_REVISION) || (Rsdp->XsdtAddress == 0))
++  {
++    J715AppFail (J715_BDS_FAIL_ACPI, L"ACPI 2.0 RSDP with an XSDT");
++    return;
++  }
++
++  Xsdt = (EFI_ACPI_DESCRIPTION_HEADER *)(UINTN)Rsdp->XsdtAddress;
++  if ((Xsdt->Signature != EFI_ACPI_2_0_EXTENDED_SYSTEM_DESCRIPTION_TABLE_SIGNATURE) ||
++      (Xsdt->Length < sizeof (*Xsdt)))
++  {
++    J715AppFail (J715_BDS_FAIL_ACPI, L"XSDT signature");
++    return;
++  }
++
++  Entries              = (Xsdt->Length - sizeof (*Xsdt)) / sizeof (UINT64);
++  mRecord->AcpiTables  = (UINT32)Entries;
++  Used                 = UnicodeSPrint (Line, sizeof (Line), L"  ACPI: XSDT with %u tables:", (UINT32)Entries);
++  for (Index = 0; Index < Entries; Index++) {
++    CopyMem (&Entry, (UINT8 *)(Xsdt + 1) + Index * sizeof (UINT64), sizeof (Entry));
++    Table = (EFI_ACPI_DESCRIPTION_HEADER *)(UINTN)Entry;
++    if ((Table == NULL) || (Used + 6 >= ARRAY_SIZE (Line))) {
++      continue;
++    }
++
++    Used += UnicodeSPrint (
++              Line + Used,
++              sizeof (Line) - Used * sizeof (CHAR16),
++              L" %c%c%c%c",
++              ((CHAR8 *)&Table->Signature)[0],
++              ((CHAR8 *)&Table->Signature)[1],
++              ((CHAR8 *)&Table->Signature)[2],
++              ((CHAR8 *)&Table->Signature)[3]
++              );
++  }
++
++  Print (L"%s\r\n", Line);
++  if (Entries == 0) {
++    J715AppFail (J715_BDS_FAIL_ACPI, L"empty XSDT");
++  }
++}
++
++#if defined (J715_RAMDISK_BOOT_APP)
++
++STATIC
++VOID
++J715AppRamDiskFail (
++  IN UINT64        Bit,
++  IN CONST CHAR16  *What
++  )
++{
++  mRecord->RamDiskFailures |= Bit;
++  J715AppFlush ();
++  Print (L"  FAIL: %s\r\n", What);
++}
++
++/**
++  Read a whole file through EFI_FILE_PROTOCOL, as an OS loader reads BCD or
++  boot.sdi. The caller frees *Buffer.
++**/
++STATIC
++EFI_STATUS
++J715AppReadFile (
++  IN  EFI_FILE_PROTOCOL  *Root,
++  IN  CHAR16             *Path,
++  OUT UINT8              **Buffer,
++  OUT UINTN              *Size
++  )
++{
++  EFI_STATUS         Status;
++  EFI_FILE_PROTOCOL  *File;
++  EFI_FILE_INFO      *Info;
++  UINTN              InfoSize;
++  UINTN              Read;
++
++  *Buffer = NULL;
++  *Size   = 0;
++  Status  = Root->Open (Root, &File, Path, EFI_FILE_MODE_READ, 0);
++  if (EFI_ERROR (Status)) {
++    return Status;
++  }
++
++  InfoSize = 0;
++  Info     = NULL;
++  Status   = File->GetInfo (File, &gEfiFileInfoGuid, &InfoSize, NULL);
++  if (Status == EFI_BUFFER_TOO_SMALL) {
++    Info = AllocatePool (InfoSize);
++    if (Info == NULL) {
++      Status = EFI_OUT_OF_RESOURCES;
++    } else {
++      Status = File->GetInfo (File, &gEfiFileInfoGuid, &InfoSize, Info);
++    }
++  }
++
++  if (!EFI_ERROR (Status) && (Info == NULL)) {
++    Status = EFI_DEVICE_ERROR;
++  }
++
++  if (!EFI_ERROR (Status) && ((Info->Attribute & EFI_FILE_DIRECTORY) != 0)) {
++    Status = EFI_INVALID_PARAMETER;
++  }
++
++  if (!EFI_ERROR (Status)) {
++    *Size   = (UINTN)Info->FileSize;
++    *Buffer = AllocatePool (*Size + 1);
++    if (*Buffer == NULL) {
++      Status = EFI_OUT_OF_RESOURCES;
++    } else {
++      //
++      // Ask for one byte more than the size: a correct driver returns exactly
++      // FileSize bytes and stops at end of file.
++      //
++      Read   = *Size + 1;
++      Status = File->Read (File, &Read, *Buffer);
++      if (!EFI_ERROR (Status) && (Read != *Size)) {
++        Status = EFI_VOLUME_CORRUPTED;
++      }
++    }
++  }
++
++  if (EFI_ERROR (Status) && (*Buffer != NULL)) {
++    FreePool (*Buffer);
++    *Buffer = NULL;
++  }
++
++  if (Info != NULL) {
++    FreePool (Info);
++  }
++
++  File->Close (File);
++  return Status;
++}
++
++STATIC
++BOOLEAN
++J715AppPathIs (
++  IN CONST CHAR16  *Path,
++  IN CONST CHAR16  *Expected
++  )
++{
++  while ((*Path != L'\0') && (CharToUpper (*Path) == CharToUpper (*Expected))) {
++    Path++;
++    Expected++;
++  }
++
++  return (BOOLEAN)(*Path == L'\0' && *Expected == L'\0');
++}
++
++STATIC
++VOID
++J715AppRamDiskChecks (
++  IN EFI_HANDLE  ImageHandle
++  )
++{
++  EFI_STATUS                       Status;
++  EFI_LOADED_IMAGE_PROTOCOL        *LoadedImage;
++  EFI_DEVICE_PATH_PROTOCOL         *DevicePath;
++  EFI_DEVICE_PATH_PROTOCOL         *Node;
++  MEDIA_RAM_DISK_DEVICE_PATH       *RamDisk;
++  HARDDRIVE_DEVICE_PATH            *HardDrive;
++  FILEPATH_DEVICE_PATH             *FileNode;
++  CHAR16                           *Text;
++  EFI_BLOCK_IO_PROTOCOL            *BlockIo;
++  EFI_SIMPLE_FILE_SYSTEM_PROTOCOL  *Fs;
++  EFI_FILE_PROTOCOL                *Root;
++  UINT8                            *Buffer;
++  UINTN                            Size;
++  UINTN                            Index;
++  UINT64                           Start;
++  UINT64                           End;
++
++  Status = gBS->HandleProtocol (ImageHandle, &gEfiLoadedImageProtocolGuid, (VOID **)&LoadedImage);
++  if (EFI_ERROR (Status) || (LoadedImage == NULL) || (LoadedImage->DeviceHandle == NULL)) {
++    J715AppRamDiskFail (J715_RDK_FAIL_DEVICE_PATH, L"loaded image has no device handle");
++    return;
++  }
++
++  //
++  // Where BDS loaded us from: the RAM disk (VirtualDisk) node, then the GPT
++  // partition PartitionDxe produced, exactly the path Windows media will take.
++  //
++  RamDisk    = NULL;
++  HardDrive  = NULL;
++  DevicePath = DevicePathFromHandle (LoadedImage->DeviceHandle);
++  for (Node = DevicePath; (Node != NULL) && !IsDevicePathEnd (Node); Node = NextDevicePathNode (Node)) {
++    if ((DevicePathType (Node) == MEDIA_DEVICE_PATH) && (DevicePathSubType (Node) == MEDIA_RAM_DISK_DP)) {
++      RamDisk = (MEDIA_RAM_DISK_DEVICE_PATH *)Node;
++    } else if ((DevicePathType (Node) == MEDIA_DEVICE_PATH) && (DevicePathSubType (Node) == MEDIA_HARDDRIVE_DP)) {
++      HardDrive = (HARDDRIVE_DEVICE_PATH *)Node;
++    }
++  }
++
++  Text = (DevicePath != NULL) ? ConvertDevicePathToText (DevicePath, FALSE, FALSE) : NULL;
++  Print (L"  Boot device: %s\r\n", (Text != NULL) ? Text : L"(no device path)");
++  if (Text != NULL) {
++    FreePool (Text);
++  }
++
++  if (RamDisk != NULL) {
++    Start                = RamDisk->StartingAddr[0] | LShiftU64 (RamDisk->StartingAddr[1], 32);
++    End                  = RamDisk->EndingAddr[0] | LShiftU64 (RamDisk->EndingAddr[1], 32);
++    mRecord->RamDiskBase = Start;
++    mRecord->RamDiskSize = End - Start + 1;
++  }
++
++  if ((RamDisk == NULL) || !CompareGuid (&RamDisk->TypeGuid, &gEfiVirtualDiskGuid) ||
++      (HardDrive == NULL) || (HardDrive->PartitionNumber != 1) ||
++      (HardDrive->MBRType != MBR_TYPE_EFI_PARTITION_TABLE_HEADER) ||
++      (HardDrive->SignatureType != SIGNATURE_TYPE_GUID))
++  {
++    J715AppRamDiskFail (J715_RDK_FAIL_DEVICE_PATH, L"boot device is not VirtualDisk/HD(1,GPT)");
++  }
++
++  FileNode = (FILEPATH_DEVICE_PATH *)LoadedImage->FilePath;
++  if ((FileNode == NULL) || (DevicePathType (&FileNode->Header) != MEDIA_DEVICE_PATH) ||
++      (DevicePathSubType (&FileNode->Header) != MEDIA_FILEPATH_DP) ||
++      !J715AppPathIs (FileNode->PathName, L"\\EFI\\BOOT\\BOOTAA64.EFI"))
++  {
++    J715AppRamDiskFail (J715_RDK_FAIL_FILE_PATH, L"image file path is not \\EFI\\BOOT\\BOOTAA64.EFI");
++    FileNode = NULL;
++  }
++
++  //
++  // The partition's Block I/O: LBA 0 of partition 1 is the FAT32 boot sector.
++  //
++  Status = gBS->HandleProtocol (LoadedImage->DeviceHandle, &gEfiBlockIoProtocolGuid, (VOID **)&BlockIo);
++  if (EFI_ERROR (Status) || (BlockIo->Media->BlockSize != 512)) {
++    J715AppRamDiskFail (J715_RDK_FAIL_BLOCK_IO, L"partition Block I/O (512-byte blocks)");
++  } else {
++    Buffer = AllocatePool (512);
++    Status = (Buffer == NULL) ? EFI_OUT_OF_RESOURCES :
++             BlockIo->ReadBlocks (BlockIo, BlockIo->Media->MediaId, 0, 512, Buffer);
++    if (EFI_ERROR (Status) || (Buffer[510] != 0x55) || (Buffer[511] != 0xAA) ||
++        (CompareMem (Buffer + 82, "FAT32   ", 8) != 0))
++    {
++      J715AppRamDiskFail (J715_RDK_FAIL_BLOCK_IO, L"partition LBA 0 is not a FAT32 boot sector");
++    } else {
++      Print (L"  Partition 1: %lu blocks of 512 bytes, LBA 0 = FAT32 boot sector\r\n",
++             BlockIo->Media->LastBlock + 1);
++    }
++
++    if (Buffer != NULL) {
++      FreePool (Buffer);
++    }
++  }
++
++  Status = gBS->HandleProtocol (LoadedImage->DeviceHandle, &gEfiSimpleFileSystemProtocolGuid, (VOID **)&Fs);
++  if (!EFI_ERROR (Status)) {
++    Status = Fs->OpenVolume (Fs, &Root);
++  }
++
++  if (EFI_ERROR (Status)) {
++    J715AppRamDiskFail (J715_RDK_FAIL_VOLUME, L"SimpleFileSystem OpenVolume");
++    return;
++  }
++
++  //
++  // A file that spans several clusters: the FAT chain has to be right.
++  //
++  Status = J715AppReadFile (Root, L"\\J715\\MARKER.BIN", &Buffer, &Size);
++  if (!EFI_ERROR (Status)) {
++    for (Index = 0; (Index < Size) && (Buffer[Index] == (UINT8)(Index * 31 + 7)); Index++) {
++    }
++
++    mRecord->MarkerBytes = (UINT32)Index;
++    FreePool (Buffer);
++  }
++
++  if (EFI_ERROR (Status) || (Size != J715_RDK_MARKER_SIZE) || (mRecord->MarkerBytes != J715_RDK_MARKER_SIZE)) {
++    J715AppRamDiskFail (J715_RDK_FAIL_MARKER, L"\\J715\\MARKER.BIN size or contents");
++  }
++
++  //
++  // Our own file, as the file system (not LoadImage) sees it.
++  //
++  Status = J715AppReadFile (Root, L"\\EFI\\BOOT\\BOOTAA64.EFI", &Buffer, &Size);
++  if (!EFI_ERROR (Status)) {
++    mRecord->BootFileSize = (UINT32)Size;
++    if ((Size < 2) || (Buffer[0] != 'M') || (Buffer[1] != 'Z')) {
++      Status = EFI_VOLUME_CORRUPTED;
++    }
++
++    FreePool (Buffer);
++  }
++
++  if (EFI_ERROR (Status)) {
++    J715AppRamDiskFail (J715_RDK_FAIL_SELF_FILE, L"\\EFI\\BOOT\\BOOTAA64.EFI through the file system");
++  }
++
++  Root->Close (Root);
++  Print (L"  RAM disk 0x%lx (%lu MiB); \\EFI\\BOOT\\BOOTAA64.EFI %u bytes; \\J715\\MARKER.BIN %u/%u bytes match\r\n",
++         mRecord->RamDiskBase, RShiftU64 (mRecord->RamDiskSize, 20), mRecord->BootFileSize,
++         mRecord->MarkerBytes, J715_RDK_MARKER_SIZE);
++}
++
++#endif
++
++EFI_STATUS
++EFIAPI
++J715BdsSmokeAppEntry (
++  IN EFI_HANDLE        ImageHandle,
++  IN EFI_SYSTEM_TABLE  *SystemTable
++  )
++{
++  UINTN  Waited;
++
++  mRecord = (volatile J715_SMOKE_RECORD *)(UINTN)(FixedPcdGet64 (PcdBootArgsPointer) + J715_SMOKE_RECORD_OFFSET);
++
++  //
++  // The driver's record header must already be there; only the BDS
++  // extension belongs to the app.
++  //
++  if (mRecord->Magic != J715_DXE_SMOKE_MAGIC) {
++    Print (L"J715 BDS SMOKE: FAIL (no DXE smoke record)\r\n");
++    return EFI_NOT_READY;
++  }
++
++  mRecord->BdsMagic    = J715_BDS_SMOKE_MAGIC;
++  mRecord->BdsFailures = 0;
++#if defined (J715_RAMDISK_BOOT_APP)
++  mRecord->RamDiskMagic    = J715_RAMDISK_SMOKE_MAGIC;
++  mRecord->RamDiskFailures = 0;
++  J715AppFlush ();
++
++  Print (L"\r\nJ715 RAM DISK SMOKE: \\EFI\\BOOT\\BOOTAA64.EFI started by the BDS boot manager\r\n");
++  Print (L"  (BootNext -> RamDiskDxe -> PartitionDxe GPT -> FAT32 -> LoadImage + StartImage)\r\n");
++#else
++  J715AppFlush ();
++
++  Print (L"\r\nJ715 BDS SMOKE: EFI application started by the BDS boot manager\r\n");
++  Print (L"  (BdsDxe -> EfiBootManagerBoot -> LoadImage + StartImage from the firmware volume)\r\n");
++#endif
++
++  //
++  // BDS waits its 3 s boot timeout first, so the driver's 2 s timer window
++  // has normally closed by now. Allow a little longer before calling it.
++  //
++  for (Waited = 0; (mRecord->Stage < J715_STAGE_TIMER) && (Waited < J715_APP_TIMER_WAIT_US); Waited += 10000) {
++    gBS->Stall (10000);
++  }
++
++  if (mRecord->Stage < J715_STAGE_TIMER) {
++    J715AppFail (J715_BDS_FAIL_TIMER_STAGE, L"DXE smoke driver never reached the timer stage");
++  }
++
++  J715AppSetStage (J715_STAGE_APP_ENTRY);
++
++#if defined (J715_RAMDISK_BOOT_APP)
++  //
++  // Before WaitForEvent: these need no timer interrupts, so the emulator
++  // can check them too.
++  //
++  J715AppRamDiskChecks (ImageHandle);
++  J715AppSetStage (J715_STAGE_APP_RAMDISK);
++#endif
++
++  J715AppCheckServices (ImageHandle);
++  J715AppSetStage (J715_STAGE_APP_SERVICES);
++
++  J715AppCensus ();
++  J715AppSetStage (J715_STAGE_APP_CENSUS);
++
++#if defined (J715_RAMDISK_BOOT_APP)
++  if ((mRecord->BdsFailures != 0) || (mRecord->RamDiskFailures != 0)) {
++    Print (L"\r\nJ715 RAM DISK SMOKE: FAIL (RAM disk checks 0x%lx, service checks 0x%lx)\r\n",
++           mRecord->RamDiskFailures, mRecord->BdsFailures);
++  } else {
++    Print (L"\r\nJ715 RAM DISK SMOKE: PASS (RAM disk, GPT, FAT32, \\EFI\\BOOT\\BOOTAA64.EFI, Boot Services)\r\n");
++  }
++#else
++  if (mRecord->BdsFailures != 0) {
++    Print (L"\r\nJ715 BDS SMOKE: FAIL (checks 0x%lx)\r\n", mRecord->BdsFailures);
++  } else {
++    Print (L"\r\nJ715 BDS SMOKE: PASS (BDS boot manager, EFI application, Boot Services, memory map)\r\n");
++  }
++#endif
++
++  Print (L"Powering the guest off in 8 seconds; Aura returns to macOS.\r\n");
++  gBS->Stall (J715_APP_RESULT_STALL);
++
++  //
++  // Stage PASS means "the app finished"; the failure bits decide the verdict.
++  //
++  J715AppSetStage (J715_STAGE_PASS);
++  gRT->ResetSystem (EfiResetShutdown, EFI_SUCCESS, 0, NULL);
++  CpuDeadLoop ();
++  return EFI_SUCCESS;
++}
+diff --git a/Platform/MacBookAir15M4Pkg/Application/J715BdsSmokeApp/J715BdsSmokeApp.inf b/Platform/MacBookAir15M4Pkg/Application/J715BdsSmokeApp/J715BdsSmokeApp.inf
+new file mode 100644
+index 0000000..cd32156
+--- /dev/null
++++ b/Platform/MacBookAir15M4Pkg/Application/J715BdsSmokeApp/J715BdsSmokeApp.inf
+@@ -0,0 +1,53 @@
++## @file
++#  J715 BDS + EFI application smoke under the Aura hypervisor. Booted by the
++#  BDS boot manager from the firmware volume (DeviceBootManagerLib priority
++#  boot option, J715_BDS_SMOKE builds only).
++#
++#  Copyright (c) 2026 Aurora Silicon
++#  SPDX-License-Identifier: BSD-2-Clause-Patent
++##
++
++[Defines]
++  INF_VERSION                    = 0x00010005
++  BASE_NAME                      = J715BdsSmokeApp
++  #
++  # DeviceBootManagerLib builds the priority boot option from this GUID
++  # (J715_BDS_SMOKE_APP_FILE_GUID). Keep the two in step.
++  #
++  FILE_GUID                      = 22a747cd-9d5b-4a6e-91c9-5a77214604c3
++  MODULE_TYPE                    = UEFI_APPLICATION
++  VERSION_STRING                 = 1.0
++  ENTRY_POINT                    = J715BdsSmokeAppEntry
++
++[Sources.common]
++  J715BdsSmokeApp.c
++
++[Packages]
++  MdePkg/MdePkg.dec
++  MdeModulePkg/MdeModulePkg.dec
++  AppleSiliconPkg/AppleSiliconPkg.dec
++
++[LibraryClasses]
++  BaseLib
++  BaseMemoryLib
++  CacheMaintenanceLib
++  DebugLib
++  MemoryAllocationLib
++  PcdLib
++  PrintLib
++  TimerLib
++  UefiApplicationEntryPoint
++  UefiBootServicesTableLib
++  UefiLib
++  UefiRuntimeServicesTableLib
++
++[Protocols]
++  gEfiBlockIoProtocolGuid            ## CONSUMES
++  gEfiLoadedImageProtocolGuid        ## CONSUMES
++  gEfiSimpleFileSystemProtocolGuid   ## CONSUMES
++
++[Guids]
++  gEfiAcpi20TableGuid                ## CONSUMES
++
++[FixedPcd]
++  gAppleSiliconPkgTokenSpaceGuid.PcdBootArgsPointer
+diff --git a/Platform/MacBookAir15M4Pkg/Application/J715BdsSmokeApp/J715RamDiskBootApp.inf b/Platform/MacBookAir15M4Pkg/Application/J715BdsSmokeApp/J715RamDiskBootApp.inf
+new file mode 100644
+index 0000000..6db4397
+--- /dev/null
++++ b/Platform/MacBookAir15M4Pkg/Application/J715BdsSmokeApp/J715RamDiskBootApp.inf
+@@ -0,0 +1,58 @@
++## @file
++#  J715 RAM disk smoke: the same source as J715BdsSmokeApp.inf, built with
++#  J715_RAMDISK_BOOT_APP. This binary is NOT placed in the firmware volume:
++#  Tools/j715-ramdisk-smoke.py writes it to a GPT + FAT32 image as
++#  \EFI\BOOT\BOOTAA64.EFI, and BootRamdiskHelperDxe boots it from the RAM
++#  disk through BootNext.
++#
++#  Copyright (c) 2026 Aurora Silicon
++#  SPDX-License-Identifier: BSD-2-Clause-Patent
++##
++
++[Defines]
++  INF_VERSION                    = 0x00010005
++  BASE_NAME                      = J715RamDiskBootApp
++  FILE_GUID                      = 6f0d5a1e-3c8b-4d27-9e61-b2a4c7d0e815
++  MODULE_TYPE                    = UEFI_APPLICATION
++  VERSION_STRING                 = 1.0
++  ENTRY_POINT                    = J715BdsSmokeAppEntry
++
++[Sources.common]
++  J715BdsSmokeApp.c
++
++[Packages]
++  MdePkg/MdePkg.dec
++  MdeModulePkg/MdeModulePkg.dec
++  AppleSiliconPkg/AppleSiliconPkg.dec
++
++[LibraryClasses]
++  BaseLib
++  BaseMemoryLib
++  CacheMaintenanceLib
++  DevicePathLib
++  DebugLib
++  MemoryAllocationLib
++  PcdLib
++  PrintLib
++  TimerLib
++  UefiApplicationEntryPoint
++  UefiBootServicesTableLib
++  UefiLib
++  UefiRuntimeServicesTableLib
++
++[Protocols]
++  gEfiBlockIoProtocolGuid            ## CONSUMES
++  gEfiDevicePathProtocolGuid         ## CONSUMES
++  gEfiLoadedImageProtocolGuid        ## CONSUMES
++  gEfiSimpleFileSystemProtocolGuid   ## CONSUMES
++
++[Guids]
++  gEfiAcpi20TableGuid                ## CONSUMES
++  gEfiFileInfoGuid                   ## CONSUMES
++  gEfiVirtualDiskGuid                ## CONSUMES
++
++[FixedPcd]
++  gAppleSiliconPkgTokenSpaceGuid.PcdBootArgsPointer
++
++[BuildOptions]
++  *_*_*_CC_FLAGS = -DJ715_RAMDISK_BOOT_APP=1
+diff --git a/Platform/MacBookAir15M4Pkg/Application/J715EbsSmokeApp/J715EbsSmokeApp.c b/Platform/MacBookAir15M4Pkg/Application/J715EbsSmokeApp/J715EbsSmokeApp.c
+new file mode 100644
+index 0000000..e0f27b2
+--- /dev/null
++++ b/Platform/MacBookAir15M4Pkg/Application/J715EbsSmokeApp/J715EbsSmokeApp.c
+@@ -0,0 +1,388 @@
++/** @file
++  J715 ExitBootServices + Runtime Services smoke under the Aura hypervisor.
++
++  \EFI\BOOT\BOOTAA64.EFI of the EBS smoke RAM disk (Tools/j715-ramdisk-smoke.py
++  --efi J715EbsSmokeApp.efi), booted by BDS through BootNext like the RAM disk
++  smoke. It does what an OS loader such as winload does at the hand-off:
++
++    1. before EBS: GetTime, a memory map census of the EFI_MEMORY_RUNTIME
++       ranges, and the GOP framebuffer address for progress bars
++    2. GetMemoryMap + ExitBootServices with a bounded retry on a stale map key
++       (no allocation between the two, as the specification requires)
++    3. after EBS: GetTime and GetVariable through the runtime table
++    4. SetVirtualAddressMap with an identity map of the runtime ranges
++    5. after SVAM: GetTime again, then ResetSystem(EfiResetShutdown); if that
++       returns, PSCI SYSTEM_OFF directly so Aura still gets its verdict
++
++  Every step writes the shared record (J715SmokeRecord.h) with a cache clean,
++  and from step 2 on draws a white bar per stage into the framebuffer, so a
++  hang shows on the panel and in the record's stage.
++
++  Copyright (c) 2026 Aurora Silicon
++  SPDX-License-Identifier: BSD-2-Clause-Patent
++**/
++
++#include <Uefi.h>
++#include <Guid/GlobalVariable.h>
++#include <Library/BaseLib.h>
++#include <Library/BaseMemoryLib.h>
++#include <Library/CacheMaintenanceLib.h>
++#include <Library/DebugLib.h>
++#include <Library/MemoryAllocationLib.h>
++#include <Library/PcdLib.h>
++#include <Library/TimerLib.h>
++#include <Library/UefiBootServicesTableLib.h>
++#include <Library/UefiLib.h>
++#include <Library/UefiRuntimeServicesTableLib.h>
++#include <Protocol/GraphicsOutput.h>
++
++#include "../../Include/J715SmokeRecord.h"
++
++#define J715_EBS_TIMER_WAIT_US   (5 * 1000 * 1000)
++#define J715_EBS_SCREEN_STALL    (4 * 1000 * 1000)   // let the pre-EBS text be photographed
++#define J715_EBS_MAX_ATTEMPTS    4
++#define J715_EBS_MAP_SLACK       16                  // descriptors of headroom
++#define J715_EBS_BAR_WIDTH       160
++#define J715_EBS_BAR_HEIGHT      48
++#define J715_PSCI_SYSTEM_OFF     0x84000008ULL
++
++STATIC volatile J715_SMOKE_RECORD  *mRecord;
++STATIC UINT32                      *mFb;
++STATIC UINTN                       mFbStride;     // pixels per scan line
++STATIC UINTN                       mFbWidth;
++STATIC UINTN                       mFbHeight;
++
++STATIC
++VOID
++J715EbsFlush (
++  VOID
++  )
++{
++  WriteBackDataCacheRange ((VOID *)mRecord, sizeof (*mRecord));
++}
++
++/**
++  One white bar per stage, bottom left of the panel. Plain stores: valid
++  before and after ExitBootServices, and white (all ones) in any 32-bit
++  pixel format.
++**/
++STATIC
++VOID
++J715EbsBar (
++  IN UINTN  Index
++  )
++{
++  UINTN   X0;
++  UINTN   Y0;
++  UINTN   X;
++  UINTN   Y;
++
++  if (mFb == NULL) {
++    return;
++  }
++
++  X0 = 40 + Index * (J715_EBS_BAR_WIDTH + 24);
++  Y0 = mFbHeight - 120;
++  if ((X0 + J715_EBS_BAR_WIDTH > mFbWidth) || (Y0 + J715_EBS_BAR_HEIGHT > mFbHeight)) {
++    return;
++  }
++
++  for (Y = Y0; Y < Y0 + J715_EBS_BAR_HEIGHT; Y++) {
++    for (X = X0; X < X0 + J715_EBS_BAR_WIDTH; X++) {
++      mFb[Y * mFbStride + X] = 0xFFFFFFFF;
++    }
++  }
++
++  WriteBackDataCacheRange (&mFb[Y0 * mFbStride], J715_EBS_BAR_HEIGHT * mFbStride * sizeof (UINT32));
++}
++
++STATIC
++VOID
++J715EbsStage (
++  IN UINT64  Stage
++  )
++{
++  mRecord->Stage = Stage;
++  J715EbsFlush ();
++  if (Stage >= J715_STAGE_EBS_CALL) {
++    J715EbsBar ((UINTN)(Stage - J715_STAGE_EBS_CALL));
++  }
++}
++
++STATIC
++VOID
++J715EbsFail (
++  IN UINT64  Bit
++  )
++{
++  mRecord->EbsFailures |= Bit;
++  J715EbsFlush ();
++}
++
++STATIC
++UINT64
++J715EbsMs (
++  VOID
++  )
++{
++  return DivU64x32 (GetTimeInNanoSecond (GetPerformanceCounter ()), 1000 * 1000);
++}
++
++STATIC
++UINT64
++J715EbsStamp (
++  IN EFI_TIME  *Time
++  )
++{
++  return ((((Time->Year * 100ULL + Time->Month) * 100 + Time->Day) * 100 + Time->Hour) * 100 +
++          Time->Minute) * 100 + Time->Second;
++}
++
++STATIC
++VOID
++J715EbsPsciOff (
++  VOID
++  )
++{
++  register UINT64  X0 __asm__ ("x0") = J715_PSCI_SYSTEM_OFF;
++
++  __asm__ volatile ("smc #0" : "+r" (X0) : : "x1", "x2", "x3", "memory");
++}
++
++EFI_STATUS
++EFIAPI
++J715EbsSmokeAppEntry (
++  IN EFI_HANDLE        ImageHandle,
++  IN EFI_SYSTEM_TABLE  *SystemTable
++  )
++{
++  EFI_STATUS                    Status;
++  EFI_GRAPHICS_OUTPUT_PROTOCOL  *Gop;
++  EFI_TIME                      Time;
++  UINTN                         Waited;
++  UINTN                         MapSize;
++  UINTN                         MapCapacity;
++  EFI_MEMORY_DESCRIPTOR         *Map;
++  EFI_MEMORY_DESCRIPTOR         *Desc;
++  EFI_MEMORY_DESCRIPTOR         *Out;
++  UINTN                         MapKey;
++  UINTN                         DescSize;
++  UINT32                        DescVersion;
++  UINTN                         Index;
++  UINTN                         Entries;
++  UINTN                         RuntimeCount;
++  UINT64                        EbsMs;
++  UINT8                         Byte;
++  UINTN                         ByteSize;
++  EFI_RUNTIME_SERVICES          *Rt;
++
++  mRecord = (volatile J715_SMOKE_RECORD *)(UINTN)(FixedPcdGet64 (PcdBootArgsPointer) + J715_SMOKE_RECORD_OFFSET);
++  if (mRecord->Magic != J715_DXE_SMOKE_MAGIC) {
++    Print (L"J715 EBS SMOKE: FAIL (no DXE smoke record)\r\n");
++    return EFI_NOT_READY;
++  }
++
++  mRecord->EbsMagic    = J715_EBS_SMOKE_MAGIC;
++  mRecord->EbsFailures = 0;
++  J715EbsFlush ();
++  Rt = gRT;
++
++  Print (L"\r\nJ715 EBS SMOKE: \\EFI\\BOOT\\BOOTAA64.EFI started from the RAM disk by BDS\r\n");
++
++  for (Waited = 0; (mRecord->Stage < J715_STAGE_TIMER) && (Waited < J715_EBS_TIMER_WAIT_US); Waited += 10000) {
++    gBS->Stall (10000);
++  }
++
++  if (mRecord->Stage < J715_STAGE_TIMER) {
++    J715EbsFail (J715_EBS_FAIL_TIMER_STAGE);
++    Print (L"  FAIL: DXE smoke driver never reached the timer stage\r\n");
++  }
++
++  //
++  // Only now: the driver must not overwrite the stage after this.
++  //
++  J715EbsStage (J715_STAGE_EBS_ENTRY);
++
++  //
++  // 1. Before EBS.
++  //
++  Status                     = Rt->GetTime (&Time, NULL);
++  mRecord->StatusGetTimeBoot = Status;
++  if (EFI_ERROR (Status)) {
++    J715EbsFail (J715_EBS_FAIL_GETTIME_BOOT);
++  }
++
++  Print (L"  GetTime (boot): %r, %04u-%02u-%02u %02u:%02u:%02u\r\n", Status,
++         Time.Year, Time.Month, Time.Day, Time.Hour, Time.Minute, Time.Second);
++
++  Gop    = NULL;
++  Status = gBS->LocateProtocol (&gEfiGraphicsOutputProtocolGuid, NULL, (VOID **)&Gop);
++  if (!EFI_ERROR (Status) && (Gop->Mode->FrameBufferBase != 0)) {
++    mFb       = (UINT32 *)(UINTN)Gop->Mode->FrameBufferBase;
++    mFbStride = Gop->Mode->Info->PixelsPerScanLine;
++    mFbWidth  = Gop->Mode->Info->HorizontalResolution;
++    mFbHeight = Gop->Mode->Info->VerticalResolution;
++  }
++
++  //
++  // Size probe, then one buffer with headroom: between the last GetMemoryMap
++  // and ExitBootServices nothing may allocate, retries included.
++  //
++  MapSize = 0;
++  Status  = gBS->GetMemoryMap (&MapSize, NULL, &MapKey, &DescSize, &DescVersion);
++  if (Status != EFI_BUFFER_TOO_SMALL) {
++    J715EbsFail (J715_EBS_FAIL_MEMORY_MAP);
++  }
++
++  MapCapacity = MapSize + J715_EBS_MAP_SLACK * DescSize;
++  Map         = AllocatePool (MapCapacity);
++  if (Map == NULL) {
++    J715EbsFail (J715_EBS_FAIL_MEMORY_MAP);
++    Print (L"  FAIL: no memory-map buffer\r\n");
++    goto Shutdown;
++  }
++
++  MapSize = MapCapacity;
++  Status  = gBS->GetMemoryMap (&MapSize, Map, &MapKey, &DescSize, &DescVersion);
++  if (EFI_ERROR (Status)) {
++    J715EbsFail (J715_EBS_FAIL_MEMORY_MAP);
++  } else {
++    RuntimeCount = 0;
++    for (Index = 0, Desc = Map; Index < MapSize / DescSize; Index++, Desc = NEXT_MEMORY_DESCRIPTOR (Desc, DescSize)) {
++      if ((Desc->Attribute & EFI_MEMORY_RUNTIME) != 0) {
++        RuntimeCount++;
++        mRecord->RuntimePages += Desc->NumberOfPages;
++      }
++    }
++
++    mRecord->RuntimeDescriptors = (UINT32)RuntimeCount;
++    if (RuntimeCount == 0) {
++      J715EbsFail (J715_EBS_FAIL_MEMORY_MAP);
++    }
++
++    Print (L"  Memory map: %u descriptors, %u runtime (%lu KiB)\r\n",
++           (UINT32)(MapSize / DescSize), (UINT32)RuntimeCount, mRecord->RuntimePages * 4);
++  }
++
++  Print (L"  Framebuffer for post-EBS progress: 0x%p, %ux%u, stride %u\r\n", mFb, mFbWidth, mFbHeight, mFbStride);
++  Print (L"  Calling ExitBootServices in 4 s. After it there is no console: one white bar per\r\n");
++  Print (L"  stage appears at the bottom left (EBS call, EBS done, runtime, SVAM, virtual runtime).\r\n");
++  gBS->Stall (J715_EBS_SCREEN_STALL);
++
++  //
++  // 2. GetMemoryMap + ExitBootServices. Only GetMemoryMap may be called
++  //    between failed attempts.
++  //
++  J715EbsStage (J715_STAGE_EBS_CALL);
++  Status = EFI_NOT_STARTED;
++  for (Index = 1; Index <= J715_EBS_MAX_ATTEMPTS; Index++) {
++    mRecord->EbsAttempts = (UINT32)Index;
++    MapSize              = MapCapacity;
++    Status               = gBS->GetMemoryMap (&MapSize, Map, &MapKey, &DescSize, &DescVersion);
++    if (EFI_ERROR (Status)) {
++      break;
++    }
++
++    Status = gBS->ExitBootServices (ImageHandle, MapKey);
++    if (Status != EFI_INVALID_PARAMETER) {
++      break;
++    }
++  }
++
++  mRecord->StatusExit = Status;
++  J715EbsFlush ();
++  if (EFI_ERROR (Status)) {
++    J715EbsFail (J715_EBS_FAIL_EXIT);
++    goto Shutdown;
++  }
++
++  //
++  // Boot Services are gone. From here: gRT through our own copy, the
++  // record, the framebuffer and the architectural counter only.
++  //
++  EbsMs = J715EbsMs ();
++  J715EbsStage (J715_STAGE_EBS_DONE);
++
++  //
++  // 3. Runtime services after EBS.
++  //
++  Status                        = Rt->GetTime (&Time, NULL);
++  mRecord->StatusGetTimeRuntime = Status;
++  if (EFI_ERROR (Status)) {
++    J715EbsFail (J715_EBS_FAIL_GETTIME_RUNTIME);
++  }
++
++  ByteSize                          = sizeof (Byte);
++  Status                            = Rt->GetVariable (L"BootCurrent", &gEfiGlobalVariableGuid, NULL, &ByteSize, &Byte);
++  mRecord->StatusGetVariableRuntime = Status;
++  J715EbsStage (J715_STAGE_EBS_RT);
++
++  //
++  // 4. SetVirtualAddressMap: identity-map every runtime range (VirtualStart =
++  //    PhysicalStart) and hand over only those descriptors, compacted in place.
++  //
++  Entries = MapSize / DescSize;
++  Out     = Map;
++  for (Index = 0, Desc = Map; Index < Entries; Index++, Desc = NEXT_MEMORY_DESCRIPTOR (Desc, DescSize)) {
++    if ((Desc->Attribute & EFI_MEMORY_RUNTIME) != 0) {
++      Desc->VirtualStart = Desc->PhysicalStart;
++      if (Out != Desc) {
++        CopyMem (Out, Desc, DescSize);
++      }
++
++      Out = NEXT_MEMORY_DESCRIPTOR (Out, DescSize);
++    }
++  }
++
++  Status = Rt->SetVirtualAddressMap (
++                 (UINTN)Out - (UINTN)Map,
++                 DescSize,
++                 DescVersion,
++                 Map
++                 );
++  mRecord->StatusSvam = Status;
++  if (EFI_ERROR (Status)) {
++    J715EbsFail (J715_EBS_FAIL_SVAM);
++  }
++
++  J715EbsStage (J715_STAGE_EBS_SVAM);
++
++  //
++  // 5. Runtime services through the (identity) virtual map.
++  //
++  Status                        = Rt->GetTime (&Time, NULL);
++  mRecord->StatusGetTimeVirtual = Status;
++  if (EFI_ERROR (Status)) {
++    J715EbsFail (J715_EBS_FAIL_GETTIME_VIRTUAL);
++  } else {
++    mRecord->RtcStamp = J715EbsStamp (&Time);
++  }
++
++  J715EbsStage (J715_STAGE_EBS_RT_VIRTUAL);
++  mRecord->PostEbsMs = (UINT32)(J715EbsMs () - EbsMs);
++
++  //
++  // Stage PASS = the app finished; the failure bits decide the verdict.
++  //
++  J715EbsStage (J715_STAGE_PASS);
++  Rt->ResetSystem (EfiResetShutdown, EFI_SUCCESS, 0, NULL);
++  mRecord->ResetVia = 1;
++  J715EbsFlush ();
++  J715EbsPsciOff ();
++  CpuDeadLoop ();
++  return EFI_SUCCESS;
++
++Shutdown:
++  //
++  // EBS was not reached or failed: Boot Services may still be up. Report and
++  // power off the normal way.
++  //
++  Print (L"J715 EBS SMOKE: FAIL before or at ExitBootServices (0x%lx)\r\n", mRecord->EbsFailures);
++  J715EbsStage (J715_STAGE_PASS);
++  Rt->ResetSystem (EfiResetShutdown, EFI_SUCCESS, 0, NULL);
++  mRecord->ResetVia = 1;
++  J715EbsFlush ();
++  J715EbsPsciOff ();
++  CpuDeadLoop ();
++  return EFI_SUCCESS;
++}
+diff --git a/Platform/MacBookAir15M4Pkg/Application/J715EbsSmokeApp/J715EbsSmokeApp.inf b/Platform/MacBookAir15M4Pkg/Application/J715EbsSmokeApp/J715EbsSmokeApp.inf
+new file mode 100644
+index 0000000..498fded
+--- /dev/null
++++ b/Platform/MacBookAir15M4Pkg/Application/J715EbsSmokeApp/J715EbsSmokeApp.inf
+@@ -0,0 +1,46 @@
++## @file
++#  J715 ExitBootServices + Runtime Services smoke. NOT in the firmware volume:
++#  Tools/j715-ramdisk-smoke.py writes it to the RAM disk image as
++#  \EFI\BOOT\BOOTAA64.EFI (J715_EBS_SMOKE builds).
++#
++#  Copyright (c) 2026 Aurora Silicon
++#  SPDX-License-Identifier: BSD-2-Clause-Patent
++##
++
++[Defines]
++  INF_VERSION                    = 0x00010005
++  BASE_NAME                      = J715EbsSmokeApp
++  FILE_GUID                      = 0c3f6b8e-71d2-4a95-b6e0-58a1d2c4f907
++  MODULE_TYPE                    = UEFI_APPLICATION
++  VERSION_STRING                 = 1.0
++  ENTRY_POINT                    = J715EbsSmokeAppEntry
++
++[Sources.common]
++  J715EbsSmokeApp.c
++
++[Packages]
++  MdePkg/MdePkg.dec
++  MdeModulePkg/MdeModulePkg.dec
++  AppleSiliconPkg/AppleSiliconPkg.dec
++
++[LibraryClasses]
++  BaseLib
++  BaseMemoryLib
++  CacheMaintenanceLib
++  DebugLib
++  MemoryAllocationLib
++  PcdLib
++  TimerLib
++  UefiApplicationEntryPoint
++  UefiBootServicesTableLib
++  UefiLib
++  UefiRuntimeServicesTableLib
++
++[Protocols]
++  gEfiGraphicsOutputProtocolGuid     ## CONSUMES
++
++[Guids]
++  gEfiGlobalVariableGuid             ## CONSUMES
++
++[FixedPcd]
++  gAppleSiliconPkgTokenSpaceGuid.PcdBootArgsPointer
+diff --git a/Platform/MacBookAir15M4Pkg/Drivers/J715DxeSmokeDxe/J715DxeSmokeDxe.c b/Platform/MacBookAir15M4Pkg/Drivers/J715DxeSmokeDxe/J715DxeSmokeDxe.c
+new file mode 100644
+index 0000000..5dad71a
+--- /dev/null
++++ b/Platform/MacBookAir15M4Pkg/Drivers/J715DxeSmokeDxe/J715DxeSmokeDxe.c
+@@ -0,0 +1,542 @@
++/** @file
++  J715 DXE + UEFI console smoke under the Aura hypervisor.
++
++  Proves three things on the MacBook Air 15" M4 (J715, T8132) and leaves a
++  record Aura reads back after the guest powers off:
++
++    0x20  this driver was dispatched by the DXE core
++    0x30  GraphicsConsole bound to the SimpleFb GOP and printed on the panel
++    0x40  a periodic timer event fired: AIC3 + architectural timer delivery
++    0x5a  PASS, about to request PSCI SYSTEM_OFF through ResetSystem
++
++  The record lives in the boot_args page that MemoryInitPeiLib reserves, at
++  PcdBootArgsPointer + J715_DXE_SMOKE_RECORD_OFFSET, past the copied boot_args.
++
++  Copyright (c) 2026 Aurora Silicon
++  SPDX-License-Identifier: BSD-2-Clause-Patent
++**/
++
++#include <Uefi.h>
++#if defined (J715_WBM_SMOKE)
++#include <Library/ArmHvcLib.h>
++#endif
++#include <Library/BaseLib.h>
++#include <Library/BaseMemoryLib.h>
++#include <Library/CacheMaintenanceLib.h>
++#include <Library/DebugLib.h>
++#include <Library/DevicePathLib.h>
++#include <Library/PcdLib.h>
++#include <Library/PrintLib.h>
++#include <Library/UefiBootServicesTableLib.h>
++#include <Library/UefiLib.h>
++#include <Library/UefiRuntimeServicesTableLib.h>
++#include <Protocol/GraphicsOutput.h>
++#include <Protocol/LoadedImage.h>
++#include <Protocol/DevicePath.h>
++#include <IndustryStandard/PeImage.h>
++#include <Protocol/SimpleTextOut.h>
++#include <Protocol/Timer.h>
++
++#include "../../Include/J715SmokeRecord.h"
++
++#define J715_DXE_SMOKE_RECORD_OFFSET  J715_SMOKE_RECORD_OFFSET
++#define J715_DXE_STAGE_ENTRY          J715_STAGE_ENTRY
++#define J715_DXE_STAGE_CONSOLE        J715_STAGE_CONSOLE
++#define J715_DXE_STAGE_TIMER          J715_STAGE_TIMER
++#define J715_DXE_STAGE_PASS           J715_STAGE_PASS
++
++#define J715_DXE_TICK_PERIOD    (10 * 1000 * 10)        // 10 ms in 100 ns units
++#define J715_DXE_TIMER_WINDOW   (2 * 1000 * 1000 * 10)  // 2 s in 100 ns units
++#define J715_DXE_RESULT_STALL   (8 * 1000 * 1000)       // 8 s in microseconds
++
++typedef J715_SMOKE_RECORD J715_DXE_SMOKE_RECORD;
++
++STATIC volatile J715_DXE_SMOKE_RECORD  *mRecord;
++STATIC volatile UINT64                 mTicks;
++STATIC EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *mConsole;
++STATIC EFI_EVENT                       mTickEvent;
++STATIC EFI_EVENT                       mWindowEvent;
++STATIC EFI_EVENT                       mConsoleEvent;
++STATIC VOID                            *mConsoleRegistration;
++#if defined (J715_WBM_SMOKE)
++STATIC BOOLEAN                         mHeartbeat;
++STATIC VOID                            *mImageRegistration;
++STATIC EFI_TEXT_STRING                 mOrigOutputString;
++STATIC EFI_GRAPHICS_OUTPUT_PROTOCOL_SET_MODE  mOrigSetMode;
++STATIC EFI_GRAPHICS_OUTPUT_PROTOCOL    *mHookedGop;
++STATIC EFI_EVENT                       mImageEvent;
++STATIC EFI_EVENT                       mEbsEvent;
++#endif
++
++STATIC
++VOID
++J715RecordFlush (
++  VOID
++  )
++{
++  WriteBackDataCacheRange ((VOID *)mRecord, sizeof (*mRecord));
++}
++
++STATIC
++VOID
++J715SetStage (
++  IN UINT64  Stage
++  )
++{
++  mRecord->Stage      = Stage;
++  mRecord->TimerTicks = mTicks;
++  J715RecordFlush ();
++  DEBUG ((DEBUG_ERROR, "J715 DXE SMOKE: stage 0x%lx ticks %lu\n", Stage, mTicks));
++}
++
++STATIC
++VOID
++J715Print (
++  IN CONST CHAR16  *Format,
++  ...
++  )
++{
++  CHAR16   Buffer[160];
++  VA_LIST  Marker;
++
++  VA_START (Marker, Format);
++  UnicodeVSPrint (Buffer, sizeof (Buffer), Format, Marker);
++  VA_END (Marker);
++
++  if (mConsole != NULL) {
++    mConsole->OutputString (mConsole, Buffer);
++  }
++}
++
++STATIC
++VOID
++EFIAPI
++J715TickNotify (
++  IN EFI_EVENT  Event,
++  IN VOID       *Context
++  )
++{
++  mTicks++;
++ #if defined (J715_WBM_SMOKE)
++  //
++  // After the timer stage, keep a heartbeat in the record: when bootmgr sits
++  // on an error screen, a growing heartbeat at Aura's deadline says the
++  // firmware (timer, events) was still alive, not hung.
++  //
++  if (mHeartbeat && ((mTicks & 15) == 0)) {
++    mRecord->Heartbeat = (UINT32)mTicks;
++    WriteBackDataCacheRange ((VOID *)&mRecord->Heartbeat, sizeof (UINT32));
++  }
++ #endif
++}
++
++#if defined (J715_WBM_SMOKE)
++
++STATIC
++VOID
++J715WbmFlush (
++  VOID
++  )
++{
++  WriteBackDataCacheRange ((VOID *)mRecord, sizeof (*mRecord));
++}
++
++STATIC
++EFI_STATUS
++EFIAPI
++J715WbmOutputString (
++  IN EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL  *This,
++  IN CHAR16                           *String
++  )
++{
++  UINTN  Index;
++  UINTN  Out;
++
++  mRecord->TextWrites++;
++  //
++  // Keep the last non-empty line: skip pure CR/LF writes.
++  //
++  for (Index = 0, Out = 0; String != NULL && String[Index] != 0 && Out < J715_WBM_TEXT_SIZE - 1; Index++) {
++    if ((String[Index] >= 0x20) && (String[Index] < 0x7F)) {
++      if (Out == 0) {
++        ZeroMem ((VOID *)mRecord->LastText, J715_WBM_TEXT_SIZE);
++      }
++
++      mRecord->LastText[Out++] = (CHAR8)String[Index];
++    }
++  }
++
++  J715WbmFlush ();
++  return mOrigOutputString (This, String);
++}
++
++STATIC
++EFI_STATUS
++EFIAPI
++J715WbmSetMode (
++  IN EFI_GRAPHICS_OUTPUT_PROTOCOL  *This,
++  IN UINT32                        ModeNumber
++  )
++{
++  mRecord->GopSetModes++;
++  J715WbmFlush ();
++  return mOrigSetMode (This, ModeNumber);
++}
++
++STATIC
++BOOLEAN
++J715WbmIsBootFile (
++  IN EFI_DEVICE_PATH_PROTOCOL  *Path
++  )
++{
++  STATIC CONST CHAR16 *CONST  Wants[] = {
++    L"\\EFI\\BOOT\\BOOTAA64.EFI",
++    L"\\EFI\\MICROSOFT\\BOOT\\BOOTMGFW.EFI",
++  };
++  CHAR16        *Name;
++  UINTN         Chars;
++  UINTN         Index;
++  UINTN         W;
++
++  for ( ; Path != NULL && !IsDevicePathEnd (Path); Path = NextDevicePathNode (Path)) {
++    if ((DevicePathType (Path) != MEDIA_DEVICE_PATH) || (DevicePathSubType (Path) != MEDIA_FILEPATH_DP)) {
++      continue;
++    }
++
++    Name  = ((FILEPATH_DEVICE_PATH *)Path)->PathName;
++    Chars = (DevicePathNodeLength (Path) - sizeof (EFI_DEVICE_PATH_PROTOCOL)) / sizeof (CHAR16);
++    for (W = 0; W < ARRAY_SIZE (Wants); W++) {
++      CONST CHAR16  *Want = Wants[W];
++      for (Index = 0; Index < Chars && Want[Index] != 0; Index++) {
++        if (CharToUpper (Name[Index]) != Want[Index]) {
++          break;
++        }
++      }
++
++      if ((Want[Index] == 0) && ((Index == Chars) || (Name[Index] == 0))) {
++        return TRUE;
++      }
++    }
++  }
++
++  return FALSE;
++}
++
++STATIC
++VOID
++J715WbmHookConsole (
++  VOID
++  )
++{
++  EFI_STATUS  Status;
++
++  if ((mOrigOutputString == NULL) && (gST->ConOut != NULL)) {
++    mOrigOutputString          = gST->ConOut->OutputString;
++    gST->ConOut->OutputString  = J715WbmOutputString;
++  }
++
++  if (mHookedGop == NULL) {
++    Status = gBS->HandleProtocol (gST->ConsoleOutHandle, &gEfiGraphicsOutputProtocolGuid, (VOID **)&mHookedGop);
++    if (EFI_ERROR (Status)) {
++      Status = gBS->LocateProtocol (&gEfiGraphicsOutputProtocolGuid, NULL, (VOID **)&mHookedGop);
++    }
++
++    if (!EFI_ERROR (Status) && (mHookedGop != NULL)) {
++      mOrigSetMode         = mHookedGop->SetMode;
++      mHookedGop->SetMode  = J715WbmSetMode;
++    } else {
++      mHookedGop = NULL;
++    }
++  }
++}
++
++STATIC
++VOID
++EFIAPI
++J715WbmImageNotify (
++  IN EFI_EVENT  Event,
++  IN VOID       *Context
++  )
++{
++  EFI_STATUS                 Status;
++  EFI_HANDLE                 Handle;
++  UINTN                      Size;
++  EFI_LOADED_IMAGE_PROTOCOL  *Image;
++  EFI_IMAGE_DOS_HEADER       *Dos;
++  UINT32                     PeOffset;
++  UINT8                      *Pe;
++  ARM_HVC_ARGS               Pmu;
++
++  for ( ; ; ) {
++    Size   = sizeof (Handle);
++    Status = gBS->LocateHandle (ByRegisterNotify, NULL, mImageRegistration, &Size, &Handle);
++    if (EFI_ERROR (Status)) {
++      break;
++    }
++
++    mRecord->LoadedImages++;
++    Status = gBS->HandleProtocol (Handle, &gEfiLoadedImageProtocolGuid, (VOID **)&Image);
++    if (EFI_ERROR (Status)) {
++      continue;
++    }
++
++    if (mRecord->BootImageLoads != 0) {
++      mRecord->ImagesAfterBoot++;
++    }
++
++    if (!J715WbmIsBootFile (Image->FilePath)) {
++      continue;
++    }
++
++    mRecord->BootImageLoads++;
++    mRecord->BootImageBase   = (UINT64)(UINTN)Image->ImageBase;
++    mRecord->BootImageSize   = Image->ImageSize;
++    mRecord->HeartbeatAtBoot = (UINT32)mTicks;
++    Dos                      = (EFI_IMAGE_DOS_HEADER *)Image->ImageBase;
++    if ((Dos != NULL) && (Dos->e_magic == EFI_IMAGE_DOS_SIGNATURE)) {
++      PeOffset = Dos->e_lfanew;
++      Pe       = (UINT8 *)Image->ImageBase + PeOffset;
++      if ((PeOffset + 12 <= Image->ImageSize) && (*(UINT32 *)Pe == EFI_IMAGE_NT_SIGNATURE)) {
++        mRecord->BootImageMachine = *(UINT16 *)(Pe + 4);
++        mRecord->BootImageStamp   = *(UINT32 *)(Pe + 8);
++      }
++    }
++
++    J715WbmHookConsole ();
++    if (mRecord->BootImageMachine == IMAGE_FILE_MACHINE_ARM64) {
++      ZeroMem (&Pmu, sizeof (Pmu));
++      Pmu.Arg0 = 0x4a373135504d55ULL; // J715PMU
++      Pmu.Arg1 = (UINTN)Image->ImageBase;
++      Pmu.Arg2 = Image->ImageSize;
++      ArmCallHvc (&Pmu);
++      DEBUG ((DEBUG_ERROR, "J715 WBM SMOKE: Aura PMU vector armed=%u\n", Pmu.Arg0 == 1));
++    }
++    DEBUG ((DEBUG_ERROR, "J715 WBM SMOKE: BOOTAA64.EFI loaded at 0x%lx size 0x%lx machine 0x%x stamp 0x%x\n",
++            mRecord->BootImageBase, mRecord->BootImageSize, mRecord->BootImageMachine, mRecord->BootImageStamp));
++  }
++
++  J715WbmFlush ();
++}
++
++STATIC
++VOID
++EFIAPI
++J715WbmEbsNotify (
++  IN EFI_EVENT  Event,
++  IN VOID       *Context
++  )
++{
++  mRecord->EbsSignaled++;
++  WriteBackDataCacheRange ((VOID *)mRecord, sizeof (*mRecord));
++}
++
++#endif
++
++STATIC
++VOID
++EFIAPI
++J715WindowNotify (
++  IN EFI_EVENT  Event,
++  IN VOID       *Context
++  )
++{
++  UINT64  Ticks;
++
++  gBS->CloseEvent (Event);
++  Ticks = mTicks;
++  gBS->SetTimer (mTickEvent, TimerCancel, 0);
++
++  //
++  // A relative timer event can only fire if timer interrupts reach DXE, so
++  // getting here at all is the proof; the tick count says how regular it was.
++  //
++  J715SetStage (J715_DXE_STAGE_TIMER);
++  J715Print (L"Timer interrupts: %lu ticks of 10 ms in a 2 s window (AIC3 + ARM timer)\r\n", Ticks);
++
++ #if defined (J715_BDS_SMOKE)
++  //
++  // BDS smoke: the driver's part is done. Return so BDS can finish and boot
++  // J715BdsSmokeApp through its priority boot option; the app records PASS
++  // and powers the guest off.
++  //
++  J715Print (L"Timer stage done; handing over to the BDS boot manager.\r\n");
++  #if defined (J715_WBM_SMOKE)
++  //
++  // Keep ticking for the heartbeat (100 Hz, TPL_NOTIFY, cheap).
++  //
++  mHeartbeat = TRUE;
++  gBS->SetTimer (mTickEvent, TimerPeriodic, J715_DXE_TICK_PERIOD);
++  J715Print (L"WBM smoke: the next screen is Windows Boot Manager's own; Aura judges at its deadline.\r\n");
++  #endif
++  return;
++ #endif
++
++  J715Print (L"\r\nJ715 DXE SMOKE: PASS (DXE core, UEFI console, timer interrupts)\r\n");
++  J715Print (L"Powering the guest off in 8 seconds; Aura returns to macOS.\r\n");
++
++  gBS->Stall (J715_DXE_RESULT_STALL);
++
++  J715SetStage (J715_DXE_STAGE_PASS);
++  gRT->ResetSystem (EfiResetShutdown, EFI_SUCCESS, 0, NULL);
++  CpuDeadLoop ();
++}
++
++STATIC
++VOID
++EFIAPI
++J715ConsoleNotify (
++  IN EFI_EVENT  Event,
++  IN VOID       *Context
++  )
++{
++  EFI_STATUS                       Status;
++  EFI_HANDLE                       Handle;
++  UINTN                            Size;
++  EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL  *TextOut;
++  EFI_GRAPHICS_OUTPUT_PROTOCOL     *Gop;
++  UINTN                            Columns;
++  UINTN                            Rows;
++  EFI_TPL                          OldTpl;
++
++  while (mConsole == NULL) {
++    Size   = sizeof (Handle);
++    Status = gBS->LocateHandle (ByRegisterNotify, NULL, mConsoleRegistration, &Size, &Handle);
++    if (EFI_ERROR (Status)) {
++      return;
++    }
++
++    //
++    // ConSplitter's virtual console also produces SimpleTextOut. Only the
++    // instance GraphicsConsole installs on the GOP handle draws on the panel.
++    //
++    Status = gBS->HandleProtocol (Handle, &gEfiGraphicsOutputProtocolGuid, (VOID **)&Gop);
++    if (EFI_ERROR (Status)) {
++      continue;
++    }
++
++    Status = gBS->HandleProtocol (Handle, &gEfiSimpleTextOutProtocolGuid, (VOID **)&TextOut);
++    if (EFI_ERROR (Status)) {
++      continue;
++    }
++
++    mConsole = TextOut;
++    gBS->CloseEvent (Event);
++
++    Columns = 0;
++    Rows    = 0;
++    TextOut->QueryMode (TextOut, TextOut->Mode->Mode, &Columns, &Rows);
++    mRecord->GopBase = Gop->Mode->FrameBufferBase;
++    mRecord->Width   = Gop->Mode->Info->HorizontalResolution;
++    mRecord->Height  = Gop->Mode->Info->VerticalResolution;
++    mRecord->Columns = (UINT32)Columns;
++    mRecord->Rows    = (UINT32)Rows;
++
++    TextOut->EnableCursor (TextOut, FALSE);
++    TextOut->SetAttribute (TextOut, EFI_TEXT_ATTR (EFI_LIGHTGREEN, EFI_BLACK));
++    TextOut->ClearScreen (TextOut);
++    J715Print (L"Aurora Mu UEFI - MacBook Air 15\" M4 (J715, T8132) under Aura\r\n\r\n");
++    TextOut->SetAttribute (TextOut, EFI_TEXT_ATTR (EFI_WHITE, EFI_BLACK));
++    J715Print (L"DXE core: running (UEFI %d.%d, %s)\r\n",
++               gST->Hdr.Revision >> 16, (gST->Hdr.Revision & 0xffff) / 10, gST->FirmwareVendor);
++    J715Print (L"UEFI console: GraphicsConsole on SimpleFb %ux%u, %ux%u text, fb 0x%lx\r\n",
++               mRecord->Width, mRecord->Height, Columns, Rows, mRecord->GopBase);
++    J715SetStage (J715_DXE_STAGE_CONSOLE);
++
++    J715Print (L"Measuring timer interrupts for 2 seconds...\r\n");
++    Status = gBS->CreateEvent (EVT_TIMER | EVT_NOTIFY_SIGNAL, TPL_CALLBACK, J715WindowNotify, NULL, &mWindowEvent);
++    if (!EFI_ERROR (Status)) {
++      //
++      // The periodic tick event has been running since the driver entry
++      // point, so without this reset the count also includes the time BDS
++      // took to bring up the console (~250 ms on J715: 225 ticks reported
++      // for a 2 s window). Zero it and arm the window atomically with
++      // respect to J715TickNotify, which runs at TPL_NOTIFY.
++      //
++      OldTpl = gBS->RaiseTPL (TPL_NOTIFY);
++      mTicks = 0;
++      Status = gBS->SetTimer (mWindowEvent, TimerRelative, J715_DXE_TIMER_WINDOW);
++      gBS->RestoreTPL (OldTpl);
++    }
++
++    if (EFI_ERROR (Status)) {
++      J715Print (L"J715 DXE SMOKE: FAIL (cannot arm timer window: %r)\r\n", Status);
++    }
++  }
++}
++
++EFI_STATUS
++EFIAPI
++J715DxeSmokeEntry (
++  IN EFI_HANDLE        ImageHandle,
++  IN EFI_SYSTEM_TABLE  *SystemTable
++  )
++{
++  EFI_STATUS  Status;
++  VOID        *Timer;
++
++  mRecord = (volatile J715_DXE_SMOKE_RECORD *)(UINTN)(FixedPcdGet64 (PcdBootArgsPointer) +
++                                                     J715_DXE_SMOKE_RECORD_OFFSET);
++  ZeroMem ((VOID *)mRecord, sizeof (*mRecord));
++  mRecord->Magic = J715_DXE_SMOKE_MAGIC;
++#if defined (J715_BDS_SMOKE)
++  mRecord->Profile |= J715_PROFILE_BDS;
++#endif
++#if defined (J715_RAMDISK_SMOKE)
++  mRecord->Profile |= J715_PROFILE_RAMDISK;
++#endif
++#if defined (J715_EBS_SMOKE)
++  mRecord->Profile |= J715_PROFILE_EBS;
++#endif
++#if defined (J715_WBM_SMOKE)
++  mRecord->Profile |= J715_PROFILE_WBM;
++  mRecord->WbmMagic = J715_WBM_SMOKE_MAGIC;
++  mImageEvent       = EfiCreateProtocolNotifyEvent (
++                        &gEfiLoadedImageProtocolGuid,
++                        TPL_CALLBACK,
++                        J715WbmImageNotify,
++                        NULL,
++                        &mImageRegistration
++                        );
++  Status = gBS->CreateEventEx (
++                  EVT_NOTIFY_SIGNAL,
++                  TPL_NOTIFY,
++                  J715WbmEbsNotify,
++                  NULL,
++                  &gEfiEventExitBootServicesGuid,
++                  &mEbsEvent
++                  );
++  DEBUG ((DEBUG_ERROR, "J715 WBM SMOKE: image notify %p, EBS event %r\n", mImageEvent, Status));
++#endif
++  J715SetStage (J715_DXE_STAGE_ENTRY);
++
++  Status = gBS->LocateProtocol (&gEfiTimerArchProtocolGuid, NULL, &Timer);
++  DEBUG ((DEBUG_ERROR, "J715 DXE SMOKE: timer arch protocol %r\n", Status));
++
++  Status = gBS->CreateEvent (EVT_TIMER | EVT_NOTIFY_SIGNAL, TPL_NOTIFY, J715TickNotify, NULL, &mTickEvent);
++  if (!EFI_ERROR (Status)) {
++    Status = gBS->SetTimer (mTickEvent, TimerPeriodic, J715_DXE_TICK_PERIOD);
++  }
++
++  if (EFI_ERROR (Status)) {
++    DEBUG ((DEBUG_ERROR, "J715 DXE SMOKE: periodic timer event failed: %r\n", Status));
++    return Status;
++  }
++
++  //
++  // BDS connects the consoles; GraphicsConsole then installs SimpleTextOut on
++  // the SimpleFb GOP handle, which is what this notify waits for.
++  //
++  mConsoleEvent = EfiCreateProtocolNotifyEvent (
++                    &gEfiSimpleTextOutProtocolGuid,
++                    TPL_CALLBACK,
++                    J715ConsoleNotify,
++                    NULL,
++                    &mConsoleRegistration
++                    );
++  if (mConsoleEvent == NULL) {
++    DEBUG ((DEBUG_ERROR, "J715 DXE SMOKE: console notify registration failed\n"));
++    return EFI_OUT_OF_RESOURCES;
++  }
++
++  return EFI_SUCCESS;
++}
+diff --git a/Platform/MacBookAir15M4Pkg/Drivers/J715DxeSmokeDxe/J715DxeSmokeDxe.inf b/Platform/MacBookAir15M4Pkg/Drivers/J715DxeSmokeDxe/J715DxeSmokeDxe.inf
+new file mode 100644
+index 0000000..1dcbc26
+--- /dev/null
++++ b/Platform/MacBookAir15M4Pkg/Drivers/J715DxeSmokeDxe/J715DxeSmokeDxe.inf
+@@ -0,0 +1,52 @@
++## @file
++#  J715 DXE + UEFI console smoke under the Aura hypervisor.
++#
++#  Copyright (c) 2026 Aurora Silicon
++#  SPDX-License-Identifier: BSD-2-Clause-Patent
++##
++
++[Defines]
++  INF_VERSION                    = 0x00010005
++  BASE_NAME                      = J715DxeSmokeDxe
++  FILE_GUID                      = 9b2dd2a9-fc29-422a-bf92-ed694183e35d
++  MODULE_TYPE                    = DXE_DRIVER
++  VERSION_STRING                 = 1.0
++  ENTRY_POINT                    = J715DxeSmokeEntry
++
++[Sources.common]
++  J715DxeSmokeDxe.c
++
++[Packages]
++  ArmPkg/ArmPkg.dec
++  MdePkg/MdePkg.dec
++  MdeModulePkg/MdeModulePkg.dec
++  AppleSiliconPkg/AppleSiliconPkg.dec
++
++[LibraryClasses]
++  ArmHvcLib
++  BaseLib
++  BaseMemoryLib
++  CacheMaintenanceLib
++  DevicePathLib
++  DebugLib
++  PcdLib
++  PrintLib
++  UefiBootServicesTableLib
++  UefiDriverEntryPoint
++  UefiLib
++  UefiRuntimeServicesTableLib
++
++[Protocols]
++  gEfiGraphicsOutputProtocolGuid   ## CONSUMES
++  gEfiSimpleTextOutProtocolGuid    ## NOTIFY
++  gEfiTimerArchProtocolGuid        ## CONSUMES
++  gEfiLoadedImageProtocolGuid      ## NOTIFY (J715_WBM_SMOKE)
++
++[Guids]
++  gEfiEventExitBootServicesGuid    ## CONSUMES (J715_WBM_SMOKE)
++
++[FixedPcd]
++  gAppleSiliconPkgTokenSpaceGuid.PcdBootArgsPointer
++
++[Depex]
++  TRUE
+diff --git a/Platform/MacBookAir15M4Pkg/Include/J715SmokeRecord.h b/Platform/MacBookAir15M4Pkg/Include/J715SmokeRecord.h
+new file mode 100644
+index 0000000..9ff39d5
+--- /dev/null
++++ b/Platform/MacBookAir15M4Pkg/Include/J715SmokeRecord.h
+@@ -0,0 +1,180 @@
++/** @file
++  Telemetry record shared by J715DxeSmokeDxe, J715BdsSmokeApp and Aura
++  (src/hv/windows/hv_j715_mu_dxe_smoke.c, struct j715_dxe_record). Keep all
++  three in step: Aura reads this layout back after the guest powers off.
++
++  The record lives in the boot_args page that MemoryInitPeiLib reserves, at
++  PcdBootArgsPointer + J715_SMOKE_RECORD_OFFSET, past the copied boot_args.
++
++  Stages, in the order they are reached:
++
++    0x20  J715DxeSmokeDxe dispatched by the DXE core
++    0x30  GraphicsConsole bound to the SimpleFb GOP and printed on the panel
++    0x40  periodic timer event fired: AIC3 + architectural timer delivery
++          (DXE smoke: then PASS; BDS smoke: control continues into BDS)
++    0x50  J715BdsSmokeApp entered: BDS boot manager LoadImage + StartImage
++    0x51  Boot Services, memory map and WaitForEvent checks done
++    0x52  Block I/O, Simple File System and ACPI census done
++    0x5a  PASS, about to request PSCI SYSTEM_OFF through ResetSystem
++
++  Copyright (c) 2026 Aurora Silicon
++  SPDX-License-Identifier: BSD-2-Clause-Patent
++**/
++
++#ifndef J715_SMOKE_RECORD_H_
++#define J715_SMOKE_RECORD_H_
++
++#define J715_SMOKE_RECORD_OFFSET  0x2000
++#define J715_DXE_SMOKE_MAGIC      0x314558443531374AULL     // "J715DXE1"
++#define J715_BDS_SMOKE_MAGIC      0x315344423531374AULL     // "J715BDS1"
++#define J715_RAMDISK_SMOKE_MAGIC  0x314B44523531374AULL     // "J715RDK1"
++#define J715_EBS_SMOKE_MAGIC      0x315342453531374AULL     // "J715EBS1"
++
++//
++// J715_SMOKE_RECORD.Profile, set by the DXE smoke driver from its build
++// defines, so Aura knows which extensions it must find. 0 = DXE-only image
++// (and every image built before this field existed).
++//
++#define J715_PROFILE_BDS      BIT0
++#define J715_PROFILE_RAMDISK  BIT1
++#define J715_PROFILE_EBS      BIT2
++#define J715_PROFILE_WBM      BIT3   // original Windows Boot Manager as BOOTAA64.EFI
++
++//
++// WBM smoke ("J715WBM1"): bootmgr never powers the guest off, so the DXE
++// driver observes it (LoadImage, ConOut, ExitBootServices) and Aura judges
++// at its deadline, then returns to macOS as for every other failure.
++//
++#define J715_WBM_SMOKE_MAGIC  0x314D42573531374AULL
++#define J715_WBM_TEXT_SIZE    64
++
++#define J715_STAGE_ENTRY        0x20
++#define J715_STAGE_CONSOLE      0x30
++#define J715_STAGE_TIMER        0x40
++#define J715_STAGE_APP_ENTRY    0x50
++#define J715_STAGE_APP_SERVICES 0x51
++#define J715_STAGE_APP_CENSUS   0x52
++#define J715_STAGE_APP_RAMDISK  0x53
++//
++// J715EbsSmokeApp (\EFI\BOOT\BOOTAA64.EFI of the EBS smoke image).
++//
++#define J715_STAGE_EBS_ENTRY      0x60    // app started, Boot Services checks
++#define J715_STAGE_EBS_CALL       0x61    // final memory map read, calling ExitBootServices
++#define J715_STAGE_EBS_DONE       0x62    // ExitBootServices returned EFI_SUCCESS
++#define J715_STAGE_EBS_RT         0x63    // runtime services after EBS checked
++#define J715_STAGE_EBS_SVAM       0x64    // SetVirtualAddressMap returned
++#define J715_STAGE_EBS_RT_VIRTUAL 0x65    // runtime services after SVAM checked
++#define J715_STAGE_PASS         0x5a
++
++//
++// J715_SMOKE_RECORD.BdsFailures: one bit per failed J715BdsSmokeApp check.
++//
++#define J715_BDS_FAIL_TABLE_HEADERS  BIT0     // gST/gBS/gRT signature
++#define J715_BDS_FAIL_POOL           BIT1     // AllocatePool/FreePool
++#define J715_BDS_FAIL_PAGES          BIT2     // AllocatePages/FreePages
++#define J715_BDS_FAIL_MEMORY_MAP     BIT3     // GetMemoryMap or its contents
++#define J715_BDS_FAIL_WAIT_EVENT     BIT4     // CreateEvent/SetTimer/WaitForEvent
++#define J715_BDS_FAIL_LOADED_IMAGE   BIT5     // own EFI_LOADED_IMAGE_PROTOCOL
++#define J715_BDS_FAIL_ACPI           BIT6     // no ACPI 2.0 RSDP/XSDT
++#define J715_BDS_FAIL_TIMER_STAGE    BIT7     // driver never reached stage 0x40
++
++//
++// J715_SMOKE_RECORD.RamDiskFailures: one bit per failed RAM disk check of the
++// \EFI\BOOT\BOOTAA64.EFI build of the app (J715RamDiskBootApp).
++//
++#define J715_RDK_FAIL_DEVICE_PATH  BIT0     // not booted from VirtualDisk/HD(1,GPT)
++#define J715_RDK_FAIL_FILE_PATH    BIT1     // FilePath is not \EFI\BOOT\BOOTAA64.EFI
++#define J715_RDK_FAIL_BLOCK_IO     BIT2     // partition Block I/O or LBA 0 contents
++#define J715_RDK_FAIL_VOLUME       BIT3     // SimpleFileSystem OpenVolume
++#define J715_RDK_FAIL_MARKER       BIT4     // \J715\MARKER.BIN size or contents
++#define J715_RDK_FAIL_SELF_FILE    BIT5     // own file through the file system
++
++//
++// \J715\MARKER.BIN: J715_RDK_MARKER_SIZE bytes, byte i = (UINT8)(i * 31 + 7).
++// Larger than eight 512-byte clusters, so reading it walks a FAT chain.
++// Tools/j715-ramdisk-smoke.py writes the same bytes.
++//
++#define J715_RDK_MARKER_SIZE  4100
++
++//
++// J715_SMOKE_RECORD.EbsFailures.
++//
++#define J715_EBS_FAIL_GETTIME_BOOT     BIT0   // GetTime before EBS
++#define J715_EBS_FAIL_MEMORY_MAP       BIT1   // map read / no EFI_MEMORY_RUNTIME descriptor
++#define J715_EBS_FAIL_EXIT             BIT2   // ExitBootServices never succeeded
++#define J715_EBS_FAIL_GETTIME_RUNTIME  BIT3   // GetTime after EBS
++#define J715_EBS_FAIL_SVAM             BIT4   // SetVirtualAddressMap
++#define J715_EBS_FAIL_GETTIME_VIRTUAL  BIT5   // GetTime after SVAM
++#define J715_EBS_FAIL_TIMER_STAGE      BIT6   // DXE driver never reached stage 0x40
++
++#pragma pack(1)
++typedef struct {
++  UINT64    Magic;              // J715_DXE_SMOKE_MAGIC
++  UINT64    Stage;
++  UINT64    TimerTicks;         // ticks in the 2 s window (driver)
++  UINT64    GopBase;
++  UINT32    Width;
++  UINT32    Height;
++  UINT32    Columns;
++  UINT32    Rows;
++  //
++  // BDS smoke extension, written only by J715BdsSmokeApp.
++  //
++  UINT64    BdsMagic;           // J715_BDS_SMOKE_MAGIC once the app ran
++  UINT64    BdsFailures;        // J715_BDS_FAIL_* bits, 0 = all checks passed
++  UINT64    ImageBase;          // where LoadImage placed the app
++  UINT64    ConventionalPages;  // EfiConventionalMemory pages in the memory map
++  UINT32    MemoryMapEntries;
++  UINT32    BlockIoHandles;
++  UINT32    FileSystemHandles;
++  UINT32    AcpiTables;         // XSDT entries
++  UINT32    WaitEventMs;        // measured WaitForEvent of a 100 ms timer
++  UINT32    Profile;            // J715_PROFILE_* (driver)
++  //
++  // RAM disk smoke extension, written only by J715RamDiskBootApp.
++  //
++  UINT64    RamDiskMagic;       // J715_RAMDISK_SMOKE_MAGIC once BOOTAA64.EFI ran
++  UINT64    RamDiskFailures;    // J715_RDK_FAIL_* bits
++  UINT64    RamDiskBase;        // RAM disk node of the boot device path
++  UINT64    RamDiskSize;
++  UINT32    BootFileSize;       // \EFI\BOOT\BOOTAA64.EFI as the file system reports it
++  UINT32    MarkerBytes;        // marker bytes read and matched
++  //
++  // ExitBootServices + Runtime Services extension, written only by
++  // J715EbsSmokeApp. After EBS these are plain stores plus a cache clean.
++  //
++  UINT64    EbsMagic;           // J715_EBS_SMOKE_MAGIC
++  UINT64    EbsFailures;        // J715_EBS_FAIL_* bits
++  UINT64    RuntimePages;       // pages in EFI_MEMORY_RUNTIME descriptors
++  UINT64    StatusGetTimeBoot;  // EFI_STATUS of each call, in call order
++  UINT64    StatusExit;
++  UINT64    StatusGetTimeRuntime;
++  UINT64    StatusGetVariableRuntime;   // informational: RAM-only variable store
++  UINT64    StatusSvam;
++  UINT64    StatusGetTimeVirtual;
++  UINT64    RtcStamp;           // GetTime after SVAM as YYYYMMDDhhmmss
++  UINT32    EbsAttempts;        // ExitBootServices calls until success
++  UINT32    RuntimeDescriptors;
++  UINT32    PostEbsMs;          // EBS -> shutdown, architectural counter
++  UINT32    ResetVia;           // 1 = ResetSystem returned, direct PSCI SYSTEM_OFF used
++  //
++  // WBM extension (driver, J715_WBM_SMOKE), offset 240.
++  //
++  UINT64    WbmMagic;           // J715_WBM_SMOKE_MAGIC
++  UINT32    Heartbeat;          // 10 ms ticks since the timer stage (firmware alive)
++  UINT32    LoadedImages;       // LoadImage calls after the driver started
++  UINT64    BootImageBase;      // \EFI\BOOT\BOOTAA64.EFI as loaded
++  UINT64    BootImageSize;
++  UINT32    BootImageStamp;     // PE TimeDateStamp
++  UINT32    BootImageMachine;   // PE Machine (0xAA64)
++  UINT32    BootImageLoads;     // times BOOTAA64.EFI was loaded
++  UINT32    ImagesAfterBoot;    // images loaded by BOOTAA64.EFI (winload, ...)
++  UINT32    TextWrites;         // ConOut OutputString calls after BOOTAA64.EFI loaded
++  UINT32    EbsSignaled;        // ExitBootServices reached (by bootmgr/winload)
++  UINT32    GopSetModes;        // GOP SetMode calls after BOOTAA64.EFI loaded
++  UINT32    HeartbeatAtBoot;    // Heartbeat when BOOTAA64.EFI was loaded
++  CHAR8     LastText[J715_WBM_TEXT_SIZE]; // last ConOut text, ASCII-folded
++} J715_SMOKE_RECORD;
++#pragma pack()
++
++#endif
+diff --git a/Platform/MacBookAir15M4Pkg/MacBookAir15M4.dsc b/Platform/MacBookAir15M4Pkg/MacBookAir15M4.dsc
+index b1eca3d..7d5bcde 100644
+--- a/Platform/MacBookAir15M4Pkg/MacBookAir15M4.dsc
++++ b/Platform/MacBookAir15M4Pkg/MacBookAir15M4.dsc
+@@ -17,9 +17,56 @@
+ ################################################################################
+ 
+ [Defines]
+-  DEFINE T8132_SYSTEM_MEMORY_SIZE = 0x200000000
++  DEFINE T8132_SYSTEM_MEMORY_SIZE = 0x280000000
++!ifndef J715_PREPI_SMOKE
++  DEFINE J715_PREPI_SMOKE = FALSE
++!endif
++!ifndef J715_DXE_SMOKE
++  DEFINE J715_DXE_SMOKE = FALSE
++!endif
++!ifndef J715_BDS_SMOKE
++  DEFINE J715_BDS_SMOKE = FALSE
++!endif
++!ifndef J715_RAMDISK_SMOKE
++  DEFINE J715_RAMDISK_SMOKE = FALSE
++!endif
++!ifndef J715_WBM_SMOKE
++  DEFINE J715_WBM_SMOKE = FALSE
++!endif
++!if $(J715_WBM_SMOKE) == TRUE
++!if $(J715_RAMDISK_SMOKE) != TRUE
++!error "J715_WBM_SMOKE requires J715_RAMDISK_SMOKE"
++!endif
++!endif
++!ifndef J715_EBS_SMOKE
++  DEFINE J715_EBS_SMOKE = FALSE
++!endif
++!if $(J715_EBS_SMOKE) == TRUE
++!if $(J715_RAMDISK_SMOKE) != TRUE
++!error "J715_EBS_SMOKE requires J715_RAMDISK_SMOKE"
++!endif
++!endif
++!ifndef J715_RAMDISK_HAS_IMAGE
++  DEFINE J715_RAMDISK_HAS_IMAGE = FALSE
++!endif
++!if $(J715_RAMDISK_SMOKE) == TRUE
++!if $(J715_BDS_SMOKE) != TRUE
++!error "J715_RAMDISK_SMOKE requires J715_BDS_SMOKE"
++!endif
++!endif
++!if $(J715_BDS_SMOKE) == TRUE
++!if $(J715_DXE_SMOKE) != TRUE
++!error "J715_BDS_SMOKE requires J715_DXE_SMOKE"
++!endif
++!endif
++!if $(J715_PREPI_SMOKE) == TRUE
++!if $(J715_DXE_SMOKE) == TRUE
++!error "J715_PREPI_SMOKE and J715_DXE_SMOKE are mutually exclusive"
++!endif
++  DEFINE APPLE_SERIAL_PORT_NULL = TRUE
++!endif
+   PLATFORM_NAME                  = MacBookAir15M4
+-  DEFINE NTASI_ENABLE_WIRELESS_DART_HANDOFF = 0
++  DEFINE NTASI_ENABLE_WIRELESS_DART_HANDOFF = 1
+   DEFINE NTASI_ENABLE_XHC2 = 1
+   # The PIPE switch is a firmware capability, selected per build.
+   # With xhc2 on the switch finishes port 2; with it off, phase 1 finishes only
+@@ -134,6 +181,38 @@
+ 
+ [BuildOptions.common]
+   GCC:*_*_AARCH64_CC_FLAGS = -DSILICON_PLATFORM=8132
++!if $(J715_PREPI_SMOKE) == TRUE
++  GCC:*_*_AARCH64_CC_FLAGS = -DSILICON_PLATFORM=8132 -DJ715_PREPI_SMOKE=1
++  GCC:*_*_AARCH64_PP_FLAGS = -DJ715_PREPI_SMOKE=1
++!endif
++!if $(J715_DXE_SMOKE) == TRUE
++  # Aura J715 DXE + UEFI console smoke: same validated Aura handoff as the
++  # PrePi smoke, but PrePi continues into DXE with a reduced driver set.
++!if $(J715_WBM_SMOKE) == TRUE
++  # WBM smoke: RAM disk smoke whose BOOTAA64.EFI is the original Windows Boot
++  # Manager; J715DxeSmokeDxe observes it (LoadImage, ConOut, GOP, EBS).
++  GCC:*_*_AARCH64_CC_FLAGS = -DSILICON_PLATFORM=8132 -DJ715_DXE_SMOKE=1 -DJ715_BDS_SMOKE=1 -DJ715_RAMDISK_SMOKE=1 -DJ715_WBM_SMOKE=1
++  GCC:*_*_AARCH64_PP_FLAGS = -DJ715_DXE_SMOKE=1 -DJ715_BDS_SMOKE=1 -DJ715_RAMDISK_SMOKE=1 -DJ715_WBM_SMOKE=1
++!elseif $(J715_EBS_SMOKE) == TRUE
++  # EBS smoke: the RAM disk smoke whose BOOTAA64.EFI is J715EbsSmokeApp.
++  GCC:*_*_AARCH64_CC_FLAGS = -DSILICON_PLATFORM=8132 -DJ715_DXE_SMOKE=1 -DJ715_BDS_SMOKE=1 -DJ715_RAMDISK_SMOKE=1 -DJ715_EBS_SMOKE=1
++  GCC:*_*_AARCH64_PP_FLAGS = -DJ715_DXE_SMOKE=1 -DJ715_BDS_SMOKE=1 -DJ715_RAMDISK_SMOKE=1 -DJ715_EBS_SMOKE=1
++!elseif $(J715_RAMDISK_SMOKE) == TRUE
++  # RAM disk smoke: BootRamdiskHelperDxe registers the FV-embedded GPT + FAT32
++  # image and BootNext boots its \EFI\BOOT\BOOTAA64.EFI (J715RamDiskBootApp);
++  # the BDS priority boot option for the FV app is compiled out.
++  GCC:*_*_AARCH64_CC_FLAGS = -DSILICON_PLATFORM=8132 -DJ715_DXE_SMOKE=1 -DJ715_BDS_SMOKE=1 -DJ715_RAMDISK_SMOKE=1
++  GCC:*_*_AARCH64_PP_FLAGS = -DJ715_DXE_SMOKE=1 -DJ715_BDS_SMOKE=1 -DJ715_RAMDISK_SMOKE=1
++!elseif $(J715_BDS_SMOKE) == TRUE
++  # BDS smoke: additionally boot J715BdsSmokeApp through the BDS priority
++  # boot option (DeviceBootManagerLib) instead of powering off in DXE.
++  GCC:*_*_AARCH64_CC_FLAGS = -DSILICON_PLATFORM=8132 -DJ715_DXE_SMOKE=1 -DJ715_BDS_SMOKE=1
++  GCC:*_*_AARCH64_PP_FLAGS = -DJ715_DXE_SMOKE=1 -DJ715_BDS_SMOKE=1
++!else
++  GCC:*_*_AARCH64_CC_FLAGS = -DSILICON_PLATFORM=8132 -DJ715_DXE_SMOKE=1
++  GCC:*_*_AARCH64_PP_FLAGS = -DJ715_DXE_SMOKE=1
++!endif
++!endif
+   *_*_*_CC_FLAGS = -D DISABLE_NEW_DEPRECATED_INTERFACES -D HAS_MEMCPY_INTRINSICS -DNTASI_T6020_J715_HOMOGENEOUS_EFFICIENCY=$(NTASI_T6020_J715_HOMOGENEOUS_EFFICIENCY) -DNTASI_ENABLE_WIRELESS_DART_HANDOFF=$(NTASI_ENABLE_WIRELESS_DART_HANDOFF) -DNTASI_GPU_RESOURCE_PROFILE=$(NTASI_GPU_RESOURCE_PROFILE) -DNTASI_ENABLE_GPU_ACPI_PUBLICATION=$(NTASI_ENABLE_GPU_ACPI_PUBLICATION) -DNTASI_GPU_ACPI_HID=$(NTASI_GPU_ACPI_HID) -DNTASI_ENABLE_MCA_PUBLICATION=$(NTASI_ENABLE_MCA_PUBLICATION) -DNTASI_ENABLE_AOP_PUBLICATION=$(NTASI_ENABLE_AOP_PUBLICATION) -DNTASI_ENABLE_ISP_PUBLICATION=$(NTASI_ENABLE_ISP_PUBLICATION) -DNTASI_ENABLE_BATTERY_PUBLICATION=$(NTASI_ENABLE_BATTERY_PUBLICATION) -DNTASI_ENABLE_DISPLAY_ACPI_PUBLICATION=$(NTASI_ENABLE_DISPLAY_ACPI_PUBLICATION) -DNTASI_ENABLE_DISPLAY_INTERRUPTS=$(NTASI_ENABLE_DISPLAY_INTERRUPTS) -DNTASI_DEPLOY_EVIDENCE_ECHO=$(NTASI_DEPLOY_EVIDENCE_ECHO)
+   *_*_*_ASLPP_FLAGS = -DNTASI_SOC_HAS_PCIE=$(NTASI_SOC_HAS_PCIE) -DNTASI_ENABLE_XHC2=$(NTASI_ENABLE_XHC2) -DNTASI_ENABLE_DISPLAY_INTERRUPTS=$(NTASI_ENABLE_DISPLAY_INTERRUPTS)
+ 
+@@ -160,6 +239,7 @@
+   gAppleSiliconPkgTokenSpaceGuid.PcdSmbiosSystemModel|"MacBook Air (15-inch, M4, 2025)"
+   gAppleSiliconPkgTokenSpaceGuid.PcdSmbiosSystemModelNumber|"J715"
+   gAppleSiliconPkgTokenSpaceGuid.PcdSmbiosSystemSku|"MacBook Air (15-inch, M4, 2025) (J715)"
++  gAppleSiliconPkgTokenSpaceGuid.PcdAppleMtpAcpiPolicy|TRUE
+   #
+   # Finish exactly the deferred USB3 PIPE selected by the sealed build:
+   # 0x2 = left boot-volume port for phase-1 no-XHC2 isolation;
+@@ -192,10 +272,46 @@
+ 
+ [Components.common]
+ 
+-  GenericBoardPkg/AcpiTables/DeviceAcpiTables.inf
++  MacBookAir15M4Pkg/AcpiTables/DeviceAcpiTables.inf
++!if $(J715_DXE_SMOKE) == TRUE
++  MacBookAir15M4Pkg/Drivers/J715DxeSmokeDxe/J715DxeSmokeDxe.inf
++!endif
++!if $(J715_BDS_SMOKE) == TRUE
++  MacBookAir15M4Pkg/Application/J715BdsSmokeApp/J715BdsSmokeApp.inf
++!endif
++!if $(J715_RAMDISK_SMOKE) == TRUE
++  # Built here, but not in the FV: Tools/j715-ramdisk-smoke.py puts the .efi
++  # on the RAM disk image as \EFI\BOOT\BOOTAA64.EFI.
++  MacBookAir15M4Pkg/Application/J715BdsSmokeApp/J715RamDiskBootApp.inf
++!endif
++!if $(J715_EBS_SMOKE) == TRUE
++  # Not in the FV either: BOOTAA64.EFI of the EBS smoke RAM disk image.
++  MacBookAir15M4Pkg/Application/J715EbsSmokeApp/J715EbsSmokeApp.inf
++!endif
+ 
+ !include GenericBoardPkg/GenericBoardPkg.dsc.inc
+ !include MacBookAirFamilyPkg/MacBookAirFamily.dsc.inc
+ !include T8132FamilyPkg/T8132FamilyPkg.dsc.inc
+ !include AppleSiliconPkg/AppleSiliconPkg.dsc.inc
+ !include AppleSiliconPkg/FrontpageDsc.inc
++
++[Components.common]
++  AppleSiliconPkg/Drivers/CarrierAhciDxe/CarrierAhciDxe.inf
++  MdeModulePkg/Bus/Pci/SataControllerDxe/SataControllerDxe.inf
++  MdeModulePkg/Bus/Ata/AtaAtapiPassThru/AtaAtapiPassThru.inf
++  MdeModulePkg/Bus/Ata/AtaBusDxe/AtaBusDxe.inf
++
++!if $(J715_WBM_SMOKE) == TRUE
++[LibraryClasses.AARCH64]
++  CpuExceptionHandlerLib|AppleSiliconPkg/Library/AuraArmExceptionLib/AuraArmExceptionLib.inf
++!endif
++
++!if $(J715_RAMDISK_SMOKE) == TRUE
++[PcdsFixedAtBuild.common]
++  # RAM disk smoke: FvMain carries the ~50 MiB GPT + FAT32 image, and PrePi
++  # decompresses FvMain inside this region. The 128 MiB default runs out
++  # (emulator: ASSERT Out of Resources in DecompressFirstFv), so give PrePi
++  # 256 MiB, still well inside the smoke's 1 GiB guest window above the FD.
++  # After the include files above, so this value wins.
++  gAppleSiliconPkgTokenSpaceGuid.PcdSystemMemoryUefiRegionSize|0x10000000
++!endif
+diff --git a/Platform/MacBookAir15M4Pkg/MacBookAir15M4.fdf b/Platform/MacBookAir15M4Pkg/MacBookAir15M4.fdf
+index 394ecca..dff5dc0 100644
+--- a/Platform/MacBookAir15M4Pkg/MacBookAir15M4.fdf
++++ b/Platform/MacBookAir15M4Pkg/MacBookAir15M4.fdf
+@@ -55,7 +55,11 @@ DATA = {
+   0x01, 0x00, 0x00, 0x10,                         # code0: adr x1, .
+   0xff, 0x1f, 0x00, 0x14,                         # code1: b 0x8000
+   0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, # text_offset: 512 KB
+-  0x00, 0x00, 0x0e, 0x10, 0x00, 0x00, 0x00, 0x00, # image_size: 30 MB
++!if $(J715_PREPI_SMOKE) == TRUE || $(J715_DXE_SMOKE) == TRUE
++  0x00, 0x00, 0xe0, 0x01, 0x00, 0x00, 0x00, 0x00, # image_size: FD reservation (30 MiB)
++!else
++  0x00, 0x00, 0x0e, 0x10, 0x00, 0x00, 0x00, 0x00, # image_size: legacy value
++!endif
+   0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, # flags
+   0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, # res2
+   0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, # res3
+@@ -107,21 +111,57 @@ FvNameGuid         = 02e6c12f-69f7-4626-b5de-e3cfd6c0dc56
+   # See AppleSiliconPkg/AppleSiliconFvMain.fdf.inc.
+   #
+   DEFINE PLATFORM_PKG = MacBookAir15M4Pkg
+-  DEFINE PLATFORM_BOARD_PKG = GenericBoardPkg
++  DEFINE PLATFORM_BOARD_PKG = MacBookAir15M4Pkg
+   DEFINE PLATFORM_FAMILY_PKG = MacBookAirFamilyPkg
+   DEFINE PLATFORM_SOC_PKG = T8132FamilyPkg
++!if $(J715_DXE_SMOKE) == TRUE
++  #
++  # DXE + UEFI console smoke: keep the architectural protocols, native AIC,
++  # timer, framebuffer and console stack; leave out every driver that starts
++  # or reprograms a device (DART, PCI, GPIO, USB-C, internal storage), so the
++  # first DXE run on J715 touches nothing beyond AIC, UART0 and the panel.
++  #
++  DEFINE PLATFORM_NAND_SLOT = NONE
++  DEFINE PLATFORM_ENABLE_DART = FALSE
++  DEFINE PLATFORM_ENABLE_PCI = FALSE
++  DEFINE PLATFORM_ENABLE_APPLE_PCI = FALSE
++  DEFINE PLATFORM_ENABLE_GPIO = FALSE
++  DEFINE PLATFORM_ENABLE_TYPEC = FALSE
++!else
+   DEFINE PLATFORM_NAND_SLOT = LATE
+   DEFINE PLATFORM_ENABLE_DART = TRUE
+   DEFINE PLATFORM_ENABLE_PCI = TRUE
+   DEFINE PLATFORM_ENABLE_APPLE_PCI = FALSE
+   DEFINE PLATFORM_ENABLE_GPIO = TRUE
+   DEFINE PLATFORM_ENABLE_TYPEC = TRUE
++!endif
+   DEFINE PLATFORM_ENABLE_MTP_HID = FALSE
+   DEFINE PLATFORM_ENABLE_SERIAL_DXE = FALSE
+   DEFINE PLATFORM_ENABLE_COLORBARS = FALSE
+   DEFINE PLATFORM_ENABLE_GENERIC_ACPI = TRUE
+ 
+   !include AppleSiliconPkg/AppleSiliconFvMain.fdf.inc
++  INF MdeModulePkg/Bus/Pci/SataControllerDxe/SataControllerDxe.inf
++  INF MdeModulePkg/Bus/Ata/AtaAtapiPassThru/AtaAtapiPassThru.inf
++  INF MdeModulePkg/Bus/Ata/AtaBusDxe/AtaBusDxe.inf
++  INF AppleSiliconPkg/Drivers/CarrierAhciDxe/CarrierAhciDxe.inf
++!if $(J715_DXE_SMOKE) == TRUE
++  INF MacBookAir15M4Pkg/Drivers/J715DxeSmokeDxe/J715DxeSmokeDxe.inf
++!endif
++!if $(J715_BDS_SMOKE) == TRUE
++  INF MacBookAir15M4Pkg/Application/J715BdsSmokeApp/J715BdsSmokeApp.inf
++!endif
++!if $(J715_RAMDISK_SMOKE) == TRUE
++!if $(J715_RAMDISK_HAS_IMAGE) == TRUE
++  # GPT + FAT32 RAM disk for BootRamdiskHelperDxe's FV path
++  # (gAppleSiliconPkgEmbeddedRamdiskGuid). FvMain is LZMA-compressed into
++  # FVMAIN_COMPACT, so the mostly empty image costs little FD space.
++  FILE FREEFORM = 650B7CD0-94F8-46CC-88DE-8C199D41EDA3 {
++    SECTION RAW = $(J715_RAMDISK_IMAGE)
++    SECTION UI = "J715 RAM disk smoke"
++  }
++!endif
++!endif
+   
+    #Main DXE core
+ 
+diff --git a/Platform/MacBookAir15M4Pkg/PlatformBuild.py b/Platform/MacBookAir15M4Pkg/PlatformBuild.py
+index d5b504d..a921e4d 100644
+--- a/Platform/MacBookAir15M4Pkg/PlatformBuild.py
++++ b/Platform/MacBookAir15M4Pkg/PlatformBuild.py
+@@ -49,6 +49,61 @@ class PlatformBuilder(ApplePlatformBuilder, UefiBuilder, BuildSettingsManager):
+     def SetPlatformEnv(self):
+         super().SetPlatformEnv()
+ 
++        prepi_smoke = os.environ.get("AURORA_J715_PREPI_SMOKE", "FALSE")
++        if prepi_smoke not in ("TRUE", "FALSE"):
++            raise ValueError("AURORA_J715_PREPI_SMOKE must be TRUE or FALSE")
++        self.env.SetValue("BLD_*_J715_PREPI_SMOKE", prepi_smoke, "J715 PrePi smoke profile")
++
++        dxe_smoke = os.environ.get("AURORA_J715_DXE_SMOKE", "FALSE")
++        if dxe_smoke not in ("TRUE", "FALSE"):
++            raise ValueError("AURORA_J715_DXE_SMOKE must be TRUE or FALSE")
++        # The BDS smoke is the DXE smoke plus a BDS-booted EFI application, so
++        # it implies the DXE profile (same reduced driver set and record).
++        bds_smoke = os.environ.get("AURORA_J715_BDS_SMOKE", "FALSE")
++        if bds_smoke not in ("TRUE", "FALSE"):
++            raise ValueError("AURORA_J715_BDS_SMOKE must be TRUE or FALSE")
++        # The RAM disk smoke is the BDS smoke booting \EFI\BOOT\BOOTAA64.EFI from
++        # an FV-embedded GPT + FAT32 image (Tools/j715-ramdisk-smoke.py) instead
++        # of the FV app. AURORA_J715_RAMDISK_IMAGE is that image; without it the
++        # build only produces J715RamDiskBootApp.efi (first pass).
++        ramdisk_smoke = os.environ.get("AURORA_J715_RAMDISK_SMOKE", "FALSE")
++        if ramdisk_smoke not in ("TRUE", "FALSE"):
++            raise ValueError("AURORA_J715_RAMDISK_SMOKE must be TRUE or FALSE")
++        ramdisk_image = os.environ.get("AURORA_J715_RAMDISK_IMAGE", "")
++        if ramdisk_image:
++            if ramdisk_smoke != "TRUE":
++                raise ValueError("AURORA_J715_RAMDISK_IMAGE needs AURORA_J715_RAMDISK_SMOKE=TRUE")
++            ramdisk_image = os.path.abspath(ramdisk_image)
++            if not os.path.isfile(ramdisk_image):
++                raise ValueError(f"AURORA_J715_RAMDISK_IMAGE {ramdisk_image} is not a file")
++        # The EBS smoke is the RAM disk smoke with J715EbsSmokeApp as BOOTAA64.EFI.
++        ebs_smoke = os.environ.get("AURORA_J715_EBS_SMOKE", "FALSE")
++        if ebs_smoke not in ("TRUE", "FALSE"):
++            raise ValueError("AURORA_J715_EBS_SMOKE must be TRUE or FALSE")
++        # The WBM smoke is the RAM disk smoke with Windows Boot Manager as BOOTAA64.EFI.
++        wbm_smoke = os.environ.get("AURORA_J715_WBM_SMOKE", "FALSE")
++        if wbm_smoke not in ("TRUE", "FALSE"):
++            raise ValueError("AURORA_J715_WBM_SMOKE must be TRUE or FALSE")
++        if wbm_smoke == "TRUE" and ebs_smoke == "TRUE":
++            raise ValueError("AURORA_J715_WBM_SMOKE and AURORA_J715_EBS_SMOKE exclude each other")
++        if ebs_smoke == "TRUE" or wbm_smoke == "TRUE":
++            ramdisk_smoke = "TRUE"
++        self.env.SetValue("BLD_*_J715_WBM_SMOKE", wbm_smoke, "J715 Windows Boot Manager smoke profile")
++        self.env.SetValue("BLD_*_J715_EBS_SMOKE", ebs_smoke, "J715 ExitBootServices + runtime smoke profile")
++        if ramdisk_smoke == "TRUE":
++            bds_smoke = "TRUE"
++        self.env.SetValue("BLD_*_J715_RAMDISK_SMOKE", ramdisk_smoke, "J715 RAM disk + BOOTAA64.EFI smoke profile")
++        self.env.SetValue("BLD_*_J715_RAMDISK_HAS_IMAGE", "TRUE" if ramdisk_image else "FALSE",
++                          "J715 RAM disk smoke image present")
++        if ramdisk_image:
++            self.env.SetValue("BLD_*_J715_RAMDISK_IMAGE", ramdisk_image, "J715 RAM disk smoke image")
++        if bds_smoke == "TRUE":
++            dxe_smoke = "TRUE"
++        self.env.SetValue("BLD_*_J715_BDS_SMOKE", bds_smoke, "J715 BDS + EFI application smoke profile")
++        if prepi_smoke == "TRUE" and dxe_smoke == "TRUE":
++            raise ValueError("AURORA_J715_PREPI_SMOKE and AURORA_J715_DXE_SMOKE are mutually exclusive")
++        self.env.SetValue("BLD_*_J715_DXE_SMOKE", dxe_smoke, "J715 DXE + UEFI console smoke profile")
++
+         # Experimental Windows 26200 scheduler containment. Keep the normal
+         # heterogeneous MADT efficiency classes unless the build explicitly
+         # asks otherwise.
+diff --git a/Silicon/Apple/AppleSiliconPkg/Drivers/AcpiPlatformDxe/AcpiPlatform.c b/Silicon/Apple/AppleSiliconPkg/Drivers/AcpiPlatformDxe/AcpiPlatform.c
+index 3f9f4b8..f8b9933 100644
+--- a/Silicon/Apple/AppleSiliconPkg/Drivers/AcpiPlatformDxe/AcpiPlatform.c
++++ b/Silicon/Apple/AppleSiliconPkg/Drivers/AcpiPlatformDxe/AcpiPlatform.c
+@@ -661,6 +661,10 @@ AppleMtpTableAdmitted (
+ 
+   Property = dt_get_prop ("/chosen", "aura,windows-mtp-disabled", &Length);
+   if (Property == NULL) {
++    if (CompareMem (&Table->OemTableId, "J715MTP\0", 8) == 0) {
++      DEBUG ((DEBUG_INIT | DEBUG_INFO, "Aura MTP: J715 handoff marker missing; MTP0 withheld\n"));
++      return FALSE;
++    }
+     // Legacy m1n1 provides the established handoff without an Aura marker.
+     return TRUE;
+   }
+diff --git a/Silicon/Apple/AppleSiliconPkg/Drivers/BootRamdiskHelperDxe/BootRamdiskHelperDxe.c b/Silicon/Apple/AppleSiliconPkg/Drivers/BootRamdiskHelperDxe/BootRamdiskHelperDxe.c
+index b31e2ab..9a99dd2 100644
+--- a/Silicon/Apple/AppleSiliconPkg/Drivers/BootRamdiskHelperDxe/BootRamdiskHelperDxe.c
++++ b/Silicon/Apple/AppleSiliconPkg/Drivers/BootRamdiskHelperDxe/BootRamdiskHelperDxe.c
+@@ -178,9 +178,10 @@ PrioritizeRamdiskBoot (
+ 
+   FileDevicePathOnly = FileDevicePath (
+                          NULL,
+-#if defined(J873_WINDOWS) || defined(J804_WINDOWS)
++#if defined(J873_WINDOWS) || defined(J804_WINDOWS) || defined(J715_RAMDISK_SMOKE)
+                          // Windows installation media exposes the removable
+-                         // ARM64 loader, not the installed bootmgfw path.
++                         // ARM64 loader, not the installed bootmgfw path. The
++                         // J715 RAM disk smoke boots its test app from there.
+                          L"\\EFI\\BOOT\\BOOTAA64.EFI"
+ #else
+                          L"\\EFI\\Microsoft\\Boot\\bootmgfw.efi"
+@@ -717,5 +718,13 @@ BootRamdiskHelperDxeInitialize (
+     return EFI_OUT_OF_RESOURCES;
+   }
+ 
++#if defined(J715_RAMDISK_SMOKE)
++  //
++  // The J715 smoke image has the appended-ramdisk layout (GPT, partition 1
++  // with the NTAS unique GUID, FAT32), so boot the exact partition child.
++  //
++  return RegisterRamdisk ((UINTN)DestinationRamdiskPtr, RamDiskSize, TRUE);
++#else
+   return RegisterRamdisk ((UINTN)DestinationRamdiskPtr, RamDiskSize, FALSE);
++#endif
+ }
+diff --git a/Silicon/Apple/AppleSiliconPkg/Include/CarrierAhciHandshake.h b/Silicon/Apple/AppleSiliconPkg/Include/CarrierAhciHandshake.h
+index 5e34b2a..0c428af 100644
+--- a/Silicon/Apple/AppleSiliconPkg/Include/CarrierAhciHandshake.h
++++ b/Silicon/Apple/AppleSiliconPkg/Include/CarrierAhciHandshake.h
+@@ -114,6 +114,8 @@ CarrierAhciBoardFind (
+     { "J804", 0xF40000000ULL, 0x4000ULL, 990, 0x804A },
+     // MacBook Air 15" M5 (T8142); aura's T8142 carrier AHCI SPI.
+     { "J815", 0xF40000000ULL, 0x4000ULL, 972, 0x815A },
++    // MacBook Air 15" M4 (T8132); aura's T8132 carrier AHCI SPI.
++    { "J715", 0xF40000000ULL, 0x4000ULL, 990, 0x715A },
+   };
+   UINTN                            Index;
+ 
+diff --git a/Silicon/Apple/AppleSiliconPkg/Include/J715AllocatePagesTrace.h b/Silicon/Apple/AppleSiliconPkg/Include/J715AllocatePagesTrace.h
+new file mode 100644
+index 0000000..ab5343b
+--- /dev/null
++++ b/Silicon/Apple/AppleSiliconPkg/Include/J715AllocatePagesTrace.h
+@@ -0,0 +1,38 @@
++/** SPDX-License-Identifier: BSD-2-Clause-Patent **/
++#ifndef J715_ALLOCATE_PAGES_TRACE_H
++#define J715_ALLOCATE_PAGES_TRACE_H
++
++// Keep in sync with the Aura J715 DXE smoke launcher and its emulator.
++#define J715_ALLOC_TRACE_OFFSET  0x2400
++#define J715_ALLOC_TRACE_MAGIC   SIGNATURE_64 ('J', '7', '1', '5', 'A', 'L', 'C', '1')
++#define J715_ALLOC_TRACE_COUNT   8
++
++typedef struct {
++  UINT64    Caller;
++  UINT64    Requested;
++  UINT64    Allocated;
++  UINT64    Pages;
++  UINT64    Status;
++  UINT32    Type;
++  UINT32    MemoryType;
++} J715_ALLOCATE_PAGES_CALL;
++
++typedef struct {
++  UINT64                      Magic;
++  UINT64                      DxeBase;
++  UINT64                      DxeSize;
++  UINT32                      Calls;
++  UINT32                      ExactFailures;
++  J715_ALLOCATE_PAGES_CALL    Recent[J715_ALLOC_TRACE_COUNT];
++  J715_ALLOCATE_PAGES_CALL    FailedExact[J715_ALLOC_TRACE_COUNT];
++} J715_ALLOCATE_PAGES_TRACE;
++
++STATIC_ASSERT (sizeof (J715_ALLOCATE_PAGES_CALL) == 48, "J715 AllocatePages call layout");
++STATIC_ASSERT (sizeof (J715_ALLOCATE_PAGES_TRACE) == 800, "J715 AllocatePages trace layout");
++
++VOID
++CoreStartJ715AllocatePagesTrace (
++  VOID
++  );
++
++#endif
+diff --git a/Silicon/Apple/AppleSiliconPkg/Library/AuraArmExceptionLib/AuraExceptionForward.c b/Silicon/Apple/AppleSiliconPkg/Library/AuraArmExceptionLib/AuraExceptionForward.c
+index 3ee4caf..4466208 100644
+--- a/Silicon/Apple/AppleSiliconPkg/Library/AuraArmExceptionLib/AuraExceptionForward.c
++++ b/Silicon/Apple/AppleSiliconPkg/Library/AuraArmExceptionLib/AuraExceptionForward.c
+@@ -45,6 +45,8 @@ AuraForwardUndefinedSystemRegister (
+     ZeroMem (&Call, sizeof (Call));
+     Call.Arg0 = AURA_SYSREG_REQUEST;
+     Call.Arg1 = Instruction;
++    Call.Arg3 = Cpu->ELR;
++    Call.Arg4 = Cpu->ESR;
+     if (Register < 31) {
+       CopyMem (&Call.Arg2, (CONST UINT8 *)&Cpu->X0 + Register * sizeof (UINT64), sizeof (UINT64));
+     }
+diff --git a/Silicon/Apple/AppleSiliconPkg/Library/DeviceBootManagerLib/DeviceBootManagerLib.c b/Silicon/Apple/AppleSiliconPkg/Library/DeviceBootManagerLib/DeviceBootManagerLib.c
+index 816ecd8..cf6f967 100644
+--- a/Silicon/Apple/AppleSiliconPkg/Library/DeviceBootManagerLib/DeviceBootManagerLib.c
++++ b/Silicon/Apple/AppleSiliconPkg/Library/DeviceBootManagerLib/DeviceBootManagerLib.c
+@@ -3091,23 +3091,23 @@ AuroraCheckBiosBootRequest (
+   return FALSE;
+ }
+ 
++/**
++  Build a boot option for an application stored as a file in any firmware
++  volume: FV device path + FvFile(FileGuid).
++**/
+ STATIC
+ EFI_STATUS
+-AuroraBuildShellBootOption (
++AuroraBuildFvAppBootOption (
++  IN  CONST EFI_GUID                *FileGuid,
++  IN  CHAR16                        *Description,
+   OUT EFI_BOOT_MANAGER_LOAD_OPTION  *BootOption
+   )
+ {
+-  CONST EFI_GUID                     *ShellGuid;
+   EFI_HANDLE                         *FvHandles = NULL;
+   UINTN                              FvCount    = 0;
+   UINTN                              I;
+   EFI_STATUS                         Status     = EFI_NOT_FOUND;
+ 
+-  ShellGuid = (CONST EFI_GUID *)PcdGetPtr (PcdShellFile);
+-  if (ShellGuid == NULL) {
+-    ShellGuid = &gUefiShellFileGuid;
+-  }
+-
+   Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiFirmwareVolume2ProtocolGuid, NULL, &FvCount, &FvHandles);
+   if (EFI_ERROR (Status)) {
+     return Status;
+@@ -3126,12 +3126,12 @@ AuroraBuildShellBootOption (
+     if (EFI_ERROR (gBS->HandleProtocol (FvHandles[I], &gEfiFirmwareVolume2ProtocolGuid, (VOID **)&Fv)) || Fv == NULL) {
+       continue;
+     }
+-    Status = Fv->ReadFile (Fv, ShellGuid, &Buf, &Sz, &Type, &Attr, &Auth);
++    Status = Fv->ReadFile (Fv, FileGuid, &Buf, &Sz, &Type, &Attr, &Auth);
+     if (Buf != NULL) {
+       FreePool (Buf);
+     }
+     if (!EFI_ERROR (Status)) {
+-      EfiInitializeFwVolDevicepathNode (&FileNode, ShellGuid);
++      EfiInitializeFwVolDevicepathNode (&FileNode, FileGuid);
+       DevPath = AppendDevicePathNode (DevicePathFromHandle (FvHandles[I]), (EFI_DEVICE_PATH_PROTOCOL *)&FileNode);
+       if (DevPath != NULL) {
+         Status = EfiBootManagerInitializeLoadOption (
+@@ -3139,7 +3139,7 @@ AuroraBuildShellBootOption (
+                    LoadOptionNumberUnassigned,
+                    LoadOptionTypeBoot,
+                    LOAD_OPTION_ACTIVE,
+-                   L"UEFI Internal Shell",
++                   Description,
+                    DevPath,
+                    NULL,
+                    0
+@@ -3155,6 +3155,31 @@ AuroraBuildShellBootOption (
+   return EFI_NOT_FOUND;
+ }
+ 
++STATIC
++EFI_STATUS
++AuroraBuildShellBootOption (
++  OUT EFI_BOOT_MANAGER_LOAD_OPTION  *BootOption
++  )
++{
++  CONST EFI_GUID  *ShellGuid;
++
++  ShellGuid = (CONST EFI_GUID *)PcdGetPtr (PcdShellFile);
++  if (ShellGuid == NULL) {
++    ShellGuid = &gUefiShellFileGuid;
++  }
++
++  return AuroraBuildFvAppBootOption (ShellGuid, L"UEFI Internal Shell", BootOption);
++}
++
++#if defined (J715_BDS_SMOKE) && !defined (J715_RAMDISK_SMOKE)
++//
++// MacBookAir15M4Pkg/Application/J715BdsSmokeApp/J715BdsSmokeApp.inf FILE_GUID.
++//
++STATIC CONST EFI_GUID  mJ715BdsSmokeAppFileGuid = {
++  0x22a747cd, 0x9d5b, 0x4a6e, { 0x91, 0xc9, 0x5a, 0x77, 0x21, 0x46, 0x04, 0xc3 }
++};
++#endif
++
+ /**
+  * Check for HardKeys during boot.  If the hard keys are pressed, builds
+  * a boot option for the specific hard key setting.
+@@ -3590,6 +3615,21 @@ DeviceBootManagerPriorityBoot (
+ 
+   mAuroraCsmRequested   = FALSE;
+   mAuroraShellRequested = FALSE;
++
++ #if defined (J715_BDS_SMOKE) && !defined (J715_RAMDISK_SMOKE)
++  //
++  // J715 BDS smoke (Aura): boot the test application through the normal
++  // BootNext path -- EfiBootManagerBoot, LoadImage, StartImage -- instead of
++  // looking for an OS on storage this firmware cannot see.
++  //
++  DEBUG ((DEBUG_ERROR, "[Bds] J715 BDS smoke: building the test application priority boot option\n"));
++  Status = AuroraBuildFvAppBootOption (&mJ715BdsSmokeAppFileGuid, L"J715 BDS Smoke Application", BootOption);
++  if (!EFI_ERROR (Status)) {
++    return Status;
++  }
++
++  DEBUG ((DEBUG_ERROR, "[Bds] J715 BDS smoke: test application not found: %r\n", Status));
++ #endif
+   FrontPageBoot = MsBootPolicyLibIsSettingsBoot () || AuroraCheckBiosBootRequest ();
+   UFPBoot = FALSE;
+   AltDeviceBoot = MsBootPolicyLibIsAltBoot ();
+diff --git a/Silicon/Apple/AppleSiliconPkg/Override/Patches/MU_BASECORE/MdeModulePkg-Core-Dxe.patch b/Silicon/Apple/AppleSiliconPkg/Override/Patches/MU_BASECORE/MdeModulePkg-Core-Dxe.patch
+index ffd6f69..b0414ce 100644
+--- a/Silicon/Apple/AppleSiliconPkg/Override/Patches/MU_BASECORE/MdeModulePkg-Core-Dxe.patch
++++ b/Silicon/Apple/AppleSiliconPkg/Override/Patches/MU_BASECORE/MdeModulePkg-Core-Dxe.patch
+@@ -11,14 +11,16 @@ to MdeModulePkg/Core/Dxe. Regenerate the tag (OverrideValidation.py -m) and this
+ patch together when MU_BASECORE moves.
+ 
+ diff --git a/DxeMain/DxeMain.c b/DxeMain/DxeMain.c
+-index c1ad93c..2ca8c87 100644
+ --- a/DxeMain/DxeMain.c
+ +++ b/DxeMain/DxeMain.c
+-@@ -7,6 +7,20 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
++@@ -7,6 +7,23 @@
+  **/
+  
+  #include "DxeMain.h"
+ +#include <Library/AppleDTLib.h>
+++#if defined (J715_WBM_SMOKE)
+++#include <J715AllocatePagesTrace.h>
+++#endif
+ +
+ +//
+ +// J813 DXE visual checkpoints disabled to eliminate laggy corner rainbow bars;
+@@ -35,7 +37,7 @@ index c1ad93c..2ca8c87 100644
+  
+  //
+  // DXE Core Global Variables for Protocols from PEI
+-@@ -247,6 +261,8 @@ DxeMain (
++@@ -247,6 +264,8 @@
+    EFI_VECTOR_HANDOFF_INFO       *VectorInfo;
+    VOID                          *EntryPoint;
+  
+@@ -44,7 +46,7 @@ index c1ad93c..2ca8c87 100644
+    //
+    // Setup the default exception handlers
+    //
+-@@ -265,6 +281,8 @@ DxeMain (
++@@ -265,6 +284,8 @@
+    Status = InitializeSeparateExceptionStacks (NULL, NULL);
+    ASSERT_EFI_ERROR (Status);
+  
+@@ -53,16 +55,16 @@ index c1ad93c..2ca8c87 100644
+    //
+    // Initialize Debug Agent to support source level debug in DXE phase
+    //
+-@@ -275,6 +293,8 @@ DxeMain (
++@@ -274,6 +295,8 @@
++   // Initialize Memory Services
+    //
+    CoreInitializeMemoryServices (&HobStart, &MemoryBaseAddress, &MemoryLength);
+- 
+-+  MuDxeVisualCheckpoint (0x32);
+ +
+++  MuDxeVisualCheckpoint (0x32);
++
+    MemoryProfileInit (HobStart);
+  
+-   //
+-@@ -298,6 +318,8 @@ DxeMain (
++@@ -298,6 +321,8 @@
+    Status = CoreInitializeGcdServices (&HobStart, MemoryBaseAddress, MemoryLength);
+    ASSERT_EFI_ERROR (Status);
+  
+@@ -71,7 +73,7 @@ index c1ad93c..2ca8c87 100644
+    //
+    // Allocate the EFI System Table and EFI Runtime Service Table from EfiRuntimeServicesData
+    // Use the templates to initialize the contents of the EFI System Table and EFI Runtime Services Table
+-@@ -319,6 +341,7 @@ DxeMain (
++@@ -319,6 +344,7 @@
+    // Call constructor for all libraries
+    //
+    ProcessLibraryConstructorList (gDxeCoreImageHandle, gDxeCoreST);
+@@ -79,7 +81,7 @@ index c1ad93c..2ca8c87 100644
+    PERF_CROSSMODULE_END ("PEI");
+    PERF_CROSSMODULE_BEGIN ("DXE");
+  
+-@@ -465,6 +488,8 @@ DxeMain (
++@@ -465,6 +491,8 @@
+    Status = CoreInitializeEventServices ();
+    ASSERT_EFI_ERROR (Status);
+  
+@@ -88,7 +90,7 @@ index c1ad93c..2ca8c87 100644
+    //
+    // Give the debug agent a chance to initialize with events.
+    //
+-@@ -540,6 +565,8 @@ DxeMain (
++@@ -540,6 +568,8 @@
+    Status = InitializeSectionExtraction (gDxeCoreImageHandle, gDxeCoreST);
+    ASSERT_EFI_ERROR (Status);
+  
+@@ -97,7 +99,7 @@ index c1ad93c..2ca8c87 100644
+    // MU_CHANGE [BEGIN] - Support all TPLs
+    //
+    // Produce Internal Event Services
+-@@ -556,11 +583,15 @@ DxeMain (
++@@ -556,10 +586,14 @@
+    //
+    CoreInitializeDispatcher ();
+  
+@@ -107,11 +109,20 @@ index c1ad93c..2ca8c87 100644
+    // Invoke the DXE Dispatcher
+    //
+    CoreDispatcher ();
+- 
+-+  MuDxeVisualCheckpoint (0x38);
+ +
+++  MuDxeVisualCheckpoint (0x38);
++
+    //
+    // Display Architectural protocols that were not loaded if this is DEBUG build
++@@ -603,6 +637,9 @@
++   //
++   // Transfer control to the BDS Architectural Protocol
++   //
+++#if defined (J715_WBM_SMOKE)
+++  CoreStartJ715AllocatePagesTrace ();
+++#endif
++   gBds->Entry (gBds);
++
+    //
+ diff --git a/DxeMain.inf b/DxeMain.inf
+ index 3ef214c..f7f8fe7 100644
+@@ -216,3 +227,110 @@ index ded83ac..ff0831e 100644
+  
+      //
+      // If the image returns, exit it through Exit()
++diff --git a/Mem/Page.c b/Mem/Page.c
++--- a/Mem/Page.c
+++++ b/Mem/Page.c
++@@ -7,6 +7,9 @@
++ **/
++
++ #include "DxeMain.h"
+++#if defined (J715_WBM_SMOKE)
+++#include <J715AllocatePagesTrace.h>
+++#endif
++ #include "Imem.h"
++ #include "HeapGuard.h"
++ #include <Pi/PiDxeCis.h>
++@@ -1136,6 +1139,58 @@
++   return FindFreePages (MaxAddress, NoPages, NewType, Alignment, NeedGuard);
++ }
++
+++#if defined (J715_WBM_SMOKE)
+++STATIC J715_ALLOCATE_PAGES_TRACE  *mJ715AllocatePagesTrace;
+++
+++VOID
+++CoreStartJ715AllocatePagesTrace (
+++  VOID
+++  )
+++{
+++  J715_ALLOCATE_PAGES_TRACE  *Trace;
+++
+++  Trace = (VOID *)(UINTN)(FixedPcdGet64 (PcdBootArgsPointer) + J715_ALLOC_TRACE_OFFSET);
+++  ZeroMem (Trace, sizeof (*Trace));
+++  Trace->Magic   = J715_ALLOC_TRACE_MAGIC;
+++  Trace->DxeBase = (UINTN)gDxeCoreLoadedImage->ImageBase;
+++  Trace->DxeSize = gDxeCoreLoadedImage->ImageSize;
+++  WriteBackDataCacheRange (Trace, sizeof (*Trace));
+++  mJ715AllocatePagesTrace = Trace;
+++}
+++
+++STATIC
+++VOID
+++CoreRecordJ715AllocatePages (
+++  IN CONST J715_ALLOCATE_PAGES_CALL  *Call
+++  )
+++{
+++  J715_ALLOCATE_PAGES_TRACE  *Trace;
+++  J715_ALLOCATE_PAGES_CALL   *Slot;
+++  EFI_TPL                    OldTpl;
+++
+++  Trace  = mJ715AllocatePagesTrace;
+++  OldTpl = CoreRaiseTpl (TPL_HIGH_LEVEL);
+++  Slot   = &Trace->Recent[Trace->Calls % J715_ALLOC_TRACE_COUNT];
+++  CopyMem (Slot, Call, sizeof (*Slot));
+++  WriteBackDataCacheRange (Slot, sizeof (*Slot));
+++  Trace->Calls++;
+++
+++  // Keep the first exact-address failures even after the recent ring wraps.
+++  if ((Call->Type == AllocateAddress) && EFI_ERROR (Call->Status)) {
+++    if (Trace->ExactFailures < J715_ALLOC_TRACE_COUNT) {
+++      Slot = &Trace->FailedExact[Trace->ExactFailures];
+++      CopyMem (Slot, Call, sizeof (*Slot));
+++      WriteBackDataCacheRange (Slot, sizeof (*Slot));
+++    }
+++
+++    Trace->ExactFailures++;
+++  }
+++
+++  WriteBackDataCacheRange (Trace, OFFSET_OF (J715_ALLOCATE_PAGES_TRACE, Recent));
+++  CoreRestoreTpl (OldTpl);
+++}
+++#endif
+++
++ /**
++   Allocates pages from the memory map.
++
++@@ -1382,6 +1437,20 @@
++ {
++   EFI_STATUS  Status;
++   BOOLEAN     NeedGuard;
+++
+++#if defined (J715_WBM_SMOKE)
+++  J715_ALLOCATE_PAGES_CALL  Call;
+++  BOOLEAN                   TraceCall;
+++
+++  TraceCall = mJ715AllocatePagesTrace != NULL;
+++  if (TraceCall) {
+++    Call.Caller     = (UINTN)RETURN_ADDRESS (0);
+++    Call.Requested  = ((Memory != NULL) && ((Type == AllocateAddress) || (Type == AllocateMaxAddress))) ? *Memory : 0;
+++    Call.Pages      = NumberOfPages;
+++    Call.Type       = Type;
+++    Call.MemoryType = MemoryType;
+++  }
+++#endif
++
++   NeedGuard = IsPageTypeToGuard (MemoryType, Type) && !mOnGuarding;
++   Status    = CoreInternalAllocatePages (
++@@ -1409,5 +1478,13 @@
++       );
++   }
++
+++#if defined (J715_WBM_SMOKE)
+++  if (TraceCall) {
+++    Call.Allocated = EFI_ERROR (Status) ? 0 : *Memory;
+++    Call.Status    = Status;
+++    CoreRecordJ715AllocatePages (&Call);
+++  }
+++#endif
+++
++   return Status;
++ }
+diff --git a/Silicon/Apple/AppleSiliconPkg/PrePi/AArch64/ModuleEntryPoint.S b/Silicon/Apple/AppleSiliconPkg/PrePi/AArch64/ModuleEntryPoint.S
+index 88b3675..32241e9 100644
+--- a/Silicon/Apple/AppleSiliconPkg/PrePi/AArch64/ModuleEntryPoint.S
++++ b/Silicon/Apple/AppleSiliconPkg/PrePi/AArch64/ModuleEntryPoint.S
+@@ -38,7 +38,11 @@ ASM_FUNC(_ModuleEntryPoint)
+   //back up initial start addr and ADT pointer
+   mov x27, x0
+   mov x26, x1
++#if defined(J715_PREPI_SMOKE) || defined(J715_DXE_SMOKE)
++  mov x25, xzr
++#else
+   mov x25, x4 //boot args addr
++#endif
+ 
+   // m1n1's run_guest ABI passes boot_args in x0.  Installed payloads using
+   // the original AppleWOA convention may still pass it in x4, so only prefer
+@@ -59,12 +63,44 @@ ASM_FUNC(_ModuleEntryPoint)
+ 1:
+   MU_CHECKPOINT 0x02
+ 
++#if defined(J715_PREPI_SMOKE) || defined(J715_DXE_SMOKE)
++  // The smoke uses the Aura ABI: x0 points at mapped boot_args.
++  cbz  x27, .LJ715PrePiReject
++  cmp  x25, x27
++  b.ne .LJ715PrePiReject
++#endif
++
+   // Use ADT to discover usable DRAM and patch platform addresses before the
+   // UART library consumes those addresses.  Calling InitializeUART first is
+   // unsafe when this image is relocated and launched by m1n1.
+   mov x0, x27
+   mov x1, x26
+   bl ASM_PFX(DiscoverDramFromDt)
++#if defined(J715_PREPI_SMOKE)
++  cbz  x0, .LJ715PrePiReject
++  MU_CHECKPOINT 0x71
++  b    .LJ715PrePiExit
++.LJ715PrePiReject:
++  MU_CHECKPOINT 0x7f
++.LJ715PrePiExit:
++  movz w0, #8
++  movk w0, #0x8400, lsl #16      // PSCI_SYSTEM_OFF: clean virtual guest exit under Aura
++  smc  #0
++  b    _NeverReturn
++#elif defined(J715_DXE_SMOKE)
++  // Same validated handoff as the PrePi smoke; on success continue into the
++  // normal PrePi -> DXE path, on rejection leave cleanly before touching UART.
++  cbz  x0, .LJ715PrePiReject
++  MU_CHECKPOINT 0x71
++  b    .LJ715DxeContinue
++.LJ715PrePiReject:
++  MU_CHECKPOINT 0x7f
++  movz w0, #8
++  movk w0, #0x8400, lsl #16      // PSCI_SYSTEM_OFF: clean virtual guest exit under Aura
++  smc  #0
++  b    _NeverReturn
++.LJ715DxeContinue:
++#endif
+   MU_CHECKPOINT 0x03
+   bl ASM_PFX(InitializeUART)
+   MU_CHECKPOINT 0x04
+@@ -216,6 +252,8 @@ ASM_PFX(DiscoverDramFromDt):
+   // Without the Linux header the image is not relocated and EarlySetup does
+   // not run, so the memory PCDs would keep their J873 defaults.
+   bne   .LJ804M1Halt
++#elif defined(J715_PREPI_SMOKE) || defined(J715_DXE_SMOKE)
++  bne   .LJ715PrePiBadImage
+ #else
+   bne   .Lout
+ #endif
+@@ -277,6 +315,12 @@ ASM_PFX(DiscoverDramFromDt):
+ .Lout:
+   ret    x28
+ 
++#if defined(J715_PREPI_SMOKE) || defined(J715_DXE_SMOKE)
++.LJ715PrePiBadImage:
++  mov x0, xzr
++  b   .Lout
++#endif
++
+ #if defined(J804_M1)
+ // J804 M1 fatal stop before the stack exists. A branch-to-self loop: no WFI at
+ // native EL2 and no memory written outside the image.
+diff --git a/Silicon/Apple/AppleSiliconPkg/PrePi/AdtParser.c b/Silicon/Apple/AppleSiliconPkg/PrePi/AdtParser.c
+index 65e29b5..c3a53b4 100644
+--- a/Silicon/Apple/AppleSiliconPkg/PrePi/AdtParser.c
++++ b/Silicon/Apple/AppleSiliconPkg/PrePi/AdtParser.c
+@@ -324,6 +324,106 @@ volatile UINT32 gMuFrameBufferStride;
+ volatile UINT32 gMuFrameBufferWidth;
+ volatile UINT32 gMuFrameBufferHeight;
+ 
++#if defined(J715_PREPI_SMOKE) || defined(J715_DXE_SMOKE)
++#define J715_DRAM_BASE      0x10000000000ULL
++#define J715_ADT_COPY_MAX   0x200000
++
++STATIC
++BOOLEAN
++J715RangeFits (
++  IN UINT64  Base,
++  IN UINT64  Size,
++  IN UINT64  RamBase,
++  IN UINT64  RamTop
++  )
++{
++  return (Base >= RamBase) && (Base < RamTop) && (Size != 0) && (Size <= RamTop - Base);
++}
++
++STATIC
++BOOLEAN
++J715RangesDisjoint (
++  IN UINT64  Left,
++  IN UINT64  LeftSize,
++  IN UINT64  Right,
++  IN UINT64  RightSize
++  )
++{
++  // Callers check that both ranges fit before comparing exclusive ends.
++  return (Left + LeftSize <= Right) || (Right + RightSize <= Left);
++}
++
++STATIC
++BOOLEAN
++J715CheckHandoff (
++  IN CONST struct boot_args  *BootArgs,
++  IN VOID                    *BootArgsDest,
++  IN VOID                    *AdtDest,
++  OUT VOID                   **AdtSource
++  )
++{
++  UINT64  RamBase;
++  UINT64  RamTop;
++  UINT64  AdtOffset;
++  UINT64  FdBase;
++  UINT64  FdSize;
++  UINT64  AdtSize;
++  UINT64  ArgsIn;
++  UINT64  ArgsOut;
++  UINT64  AdtIn;
++  UINT64  AdtOut;
++
++  // The launcher provides a mapped boot_args page in x0. Validate all
++  // other source and destination ranges before copying either data block.
++  RamBase = BootArgs->phys_base;
++  if ((RamBase < J715_DRAM_BASE) ||
++      (BootArgs->mem_size > MAX_UINT64 - RamBase) ||
++      ((UINTN)BootArgs->devtree < BootArgs->virt_base))
++  {
++    return FALSE;
++  }
++
++  RamTop    = RamBase + BootArgs->mem_size;
++  AdtOffset = (UINTN)BootArgs->devtree - BootArgs->virt_base;
++  AdtSize   = BootArgs->devtree_size;
++  if ((AdtOffset >= BootArgs->mem_size) || (AdtSize > J715_ADT_COPY_MAX)) {
++    return FALSE;
++  }
++
++  ArgsIn  = (UINTN)BootArgs;
++  ArgsOut = (UINTN)BootArgsDest;
++  AdtIn   = RamBase + AdtOffset;
++  AdtOut  = (UINTN)AdtDest;
++  FdBase  = PcdGet64 (PcdFdBaseAddress);
++  FdSize  = FixedPcdGet32 (PcdFdSize);
++  if (!J715RangeFits (FdBase, FdSize, RamBase, RamTop) ||
++      !J715RangeFits (ArgsIn, sizeof (*BootArgs), RamBase, RamTop) ||
++      !J715RangeFits (ArgsOut, sizeof (*BootArgs), RamBase, RamTop) ||
++      !J715RangeFits (AdtIn, AdtSize, RamBase, RamTop) ||
++      !J715RangeFits (AdtOut, AdtSize, RamBase, RamTop))
++  {
++    return FALSE;
++  }
++
++  if (!J715RangesDisjoint (FdBase, FdSize, ArgsIn, sizeof (*BootArgs)) ||
++      !J715RangesDisjoint (FdBase, FdSize, ArgsOut, sizeof (*BootArgs)) ||
++      !J715RangesDisjoint (FdBase, FdSize, AdtIn, AdtSize) ||
++      !J715RangesDisjoint (FdBase, FdSize, AdtOut, AdtSize) ||
++      !J715RangesDisjoint (ArgsIn, sizeof (*BootArgs), ArgsOut, sizeof (*BootArgs)) ||
++      !J715RangesDisjoint (ArgsIn, sizeof (*BootArgs), AdtIn, AdtSize) ||
++      !J715RangesDisjoint (ArgsIn, sizeof (*BootArgs), AdtOut, AdtSize) ||
++      !J715RangesDisjoint (ArgsOut, sizeof (*BootArgs), AdtIn, AdtSize) ||
++      !J715RangesDisjoint (ArgsOut, sizeof (*BootArgs), AdtOut, AdtSize) ||
++      !J715RangesDisjoint (AdtIn, AdtSize, AdtOut, AdtSize))
++  {
++    return FALSE;
++  }
++
++  *AdtSource = (VOID *)(UINTN)AdtIn;
++  return dt_check (*AdtSource, AdtSize, NULL) == 0;
++}
++#endif
++
+ BOOLEAN
+ EarlySetup (
+   IN VOID     *BootArgsAddr,
+@@ -337,9 +437,15 @@ EarlySetup (
+   struct boot_args *BootArgs = (struct boot_args *)BootArgsAddr;
+   VOID             *AdtSource;
+ 
++#if defined(J715_PREPI_SMOKE) || defined(J715_DXE_SMOKE)
++  if (!J715CheckHandoff (BootArgs, PcdBootArgsDest, PcdAdtDest, &AdtSource)) {
++    return FALSE;
++  }
++#else
+   AdtSource = (VOID *)((UINTN)BootArgs->devtree -
+                        (UINTN)BootArgs->virt_base +
+                        (UINTN)BootArgs->phys_base);
++#endif
+ 
+   DEBUG ((
+     DEBUG_ERROR,
+@@ -384,6 +490,7 @@ EarlySetup (
+   CopyMem(PcdAdtDest, AdtSource, BootArgs->devtree_size);
+   DEBUG ((DEBUG_ERROR, "PREPI EARLY: ADT copied\n"));
+ 
++#if !defined(J715_PREPI_SMOKE) && !defined(J715_DXE_SMOKE)
+   if(dt_check(PcdAdtDest, BootArgs->devtree_size, NULL) != 0) {
+     DEBUG((EFI_D_INFO | EFI_D_LOAD | EFI_D_ERROR, "no ADT supplied, exiting\n"));
+ #if defined(J804_M1)
+@@ -391,6 +498,7 @@ EarlySetup (
+ #endif
+     return FALSE;
+   }
++#endif
+   DEBUG ((DEBUG_ERROR, "PREPI EARLY: ADT validated\n"));
+ 
+   *SystemMemoryBase = BootArgs->phys_base;
+diff --git a/Silicon/Apple/T6002FamilyPkg/T6002FamilyPkg.dsc.inc b/Silicon/Apple/T6002FamilyPkg/T6002FamilyPkg.dsc.inc
+index dd34127..6ad6070 100644
+--- a/Silicon/Apple/T6002FamilyPkg/T6002FamilyPkg.dsc.inc
++++ b/Silicon/Apple/T6002FamilyPkg/T6002FamilyPkg.dsc.inc
+@@ -31,6 +31,11 @@
+   gAppleSiliconPkgTokenSpaceGuid.PcdFrameBufferSize|0x0
+ 
+ [PcdsFixedAtBuild.common]
++  # AcpiPlatformDxe locates the SoC tables by this file GUID; it must equal
++  # T6002FamilyPkg/AcpiTables/CPUAcpiTables.inf's FILE_GUID (eb623dc4-...), not
++  # the package default (d1430d86-...), or DXE ASSERTs with
++  # "Failed to locate SoC specific tables".
++  gAppleSiliconPkgTokenSpaceGuid.PcdSocAcpiTableStorageFile|{ 0xc4, 0x3d, 0x62, 0xeb, 0xd7, 0xa1, 0x62, 0x5e, 0x89, 0xa3, 0x71, 0x5a, 0xda, 0x83, 0xa1, 0x0a }
+   #
+   # Timer GSIVs. Arbitrary: on Apple silicon the architected timers are per-CPU
+   # FIQs rather than GIC PPIs, so these numbers only have to agree between the
+diff --git a/Silicon/Apple/T600XFamilyPkg/T600XFamilyPkg.dsc.inc b/Silicon/Apple/T600XFamilyPkg/T600XFamilyPkg.dsc.inc
+index 4c01deb..eda012f 100644
+--- a/Silicon/Apple/T600XFamilyPkg/T600XFamilyPkg.dsc.inc
++++ b/Silicon/Apple/T600XFamilyPkg/T600XFamilyPkg.dsc.inc
+@@ -31,6 +31,11 @@
+   gAppleSiliconPkgTokenSpaceGuid.PcdFrameBufferSize|0x0
+ 
+ [PcdsFixedAtBuild.common]
++  # AcpiPlatformDxe locates the SoC tables by this file GUID; it must equal
++  # T600XFamilyPkg/AcpiTables/CPUAcpiTables.inf's FILE_GUID (b3877b43-...), not
++  # the package default (d1430d86-...), or DXE ASSERTs with
++  # "Failed to locate SoC specific tables".
++  gAppleSiliconPkgTokenSpaceGuid.PcdSocAcpiTableStorageFile|{ 0x43, 0x7b, 0x87, 0xb3, 0x4f, 0x59, 0x36, 0x5b, 0xb2, 0x77, 0xd3, 0x73, 0x5c, 0xda, 0xa9, 0x99 }
+   #
+   # Timer GSIVs. Arbitrary: on Apple silicon the architected timers are per-CPU
+   # FIQs rather than GIC PPIs, so these numbers only have to agree between the
+diff --git a/Silicon/Apple/T6032FamilyPkg/T6032FamilyPkg.dsc.inc b/Silicon/Apple/T6032FamilyPkg/T6032FamilyPkg.dsc.inc
+index 6098075..d86d474 100644
+--- a/Silicon/Apple/T6032FamilyPkg/T6032FamilyPkg.dsc.inc
++++ b/Silicon/Apple/T6032FamilyPkg/T6032FamilyPkg.dsc.inc
+@@ -31,6 +31,11 @@
+   gAppleSiliconPkgTokenSpaceGuid.PcdFrameBufferSize|0x0
+ 
+ [PcdsFixedAtBuild.common]
++  # AcpiPlatformDxe locates the SoC tables by this file GUID; it must equal
++  # T6032FamilyPkg/AcpiTables/CPUAcpiTables.inf's FILE_GUID (7e890557-...), not
++  # the package default (d1430d86-...), or DXE ASSERTs with
++  # "Failed to locate SoC specific tables".
++  gAppleSiliconPkgTokenSpaceGuid.PcdSocAcpiTableStorageFile|{ 0x57, 0x05, 0x89, 0x7e, 0xed, 0xdc, 0xf7, 0x52, 0x96, 0x28, 0x75, 0x11, 0xed, 0xa4, 0xce, 0x54 }
+   #
+   # Timer GSIVs. Arbitrary: on Apple silicon the architected timers are per-CPU
+   # FIQs rather than GIC PPIs, so these numbers only have to agree between the
+diff --git a/Silicon/Apple/T811XFamilyPkg/T811XFamilyPkg.dsc.inc b/Silicon/Apple/T811XFamilyPkg/T811XFamilyPkg.dsc.inc
+index 1110ab3..319d941 100644
+--- a/Silicon/Apple/T811XFamilyPkg/T811XFamilyPkg.dsc.inc
++++ b/Silicon/Apple/T811XFamilyPkg/T811XFamilyPkg.dsc.inc
+@@ -31,6 +31,11 @@
+   gAppleSiliconPkgTokenSpaceGuid.PcdFrameBufferSize|0x0
+ 
+ [PcdsFixedAtBuild.common]
++  # AcpiPlatformDxe locates the SoC tables by this file GUID; it must equal
++  # T811XFamilyPkg/AcpiTables/CPUAcpiTables.inf's FILE_GUID (0b1fea5d-...), not
++  # the package default (d1430d86-...), or DXE ASSERTs with
++  # "Failed to locate SoC specific tables".
++  gAppleSiliconPkgTokenSpaceGuid.PcdSocAcpiTableStorageFile|{ 0x5d, 0xea, 0x1f, 0x0b, 0x6e, 0x3f, 0x7e, 0x52, 0x8a, 0x58, 0x58, 0x3c, 0x55, 0x36, 0x5d, 0x02 }
+   #
+   # Timer GSIVs. Arbitrary: on Apple silicon the architected timers are per-CPU
+   # FIQs rather than GIC PPIs, so these numbers only have to agree between the
+diff --git a/Silicon/Apple/T8122FamilyPkg/T8122FamilyPkg.dsc.inc b/Silicon/Apple/T8122FamilyPkg/T8122FamilyPkg.dsc.inc
+index 6f047f1..6a7b465 100644
+--- a/Silicon/Apple/T8122FamilyPkg/T8122FamilyPkg.dsc.inc
++++ b/Silicon/Apple/T8122FamilyPkg/T8122FamilyPkg.dsc.inc
+@@ -31,6 +31,11 @@
+   gAppleSiliconPkgTokenSpaceGuid.PcdFrameBufferSize|0x0
+ 
+ [PcdsFixedAtBuild.common]
++  # AcpiPlatformDxe locates the SoC tables by this file GUID; it must equal
++  # T8122FamilyPkg/AcpiTables/CPUAcpiTables.inf's FILE_GUID (4d19fbf3-...), not
++  # the package default (d1430d86-...), or DXE ASSERTs with
++  # "Failed to locate SoC specific tables".
++  gAppleSiliconPkgTokenSpaceGuid.PcdSocAcpiTableStorageFile|{ 0xf3, 0xfb, 0x19, 0x4d, 0x79, 0xd2, 0xde, 0x58, 0x94, 0xc9, 0xd4, 0x94, 0x0c, 0x24, 0x04, 0x49 }
+   #
+   # Timer GSIVs. Arbitrary: on Apple silicon the architected timers are per-CPU
+   # FIQs rather than GIC PPIs, so these numbers only have to agree between the
+diff --git a/Silicon/Apple/T8132FamilyPkg/AcpiTables/MADT_Static.aslc b/Silicon/Apple/T8132FamilyPkg/AcpiTables/MADT_Static.aslc
+index e257d7d..f02b2ee 100644
+--- a/Silicon/Apple/T8132FamilyPkg/AcpiTables/MADT_Static.aslc
++++ b/Silicon/Apple/T8132FamilyPkg/AcpiTables/MADT_Static.aslc
+@@ -77,17 +77,20 @@ MULTIPLE_APIC_DESCRIPTION_TABLE  Madt = {
+     //     GicBase, GicVBase, GicHBase, GsivId, GicRBase, Efficiency, SpeOvflIrq)
+     //
+     // The bootstrap processor's GICC must come first (ACPI 6.3 5.2.12.14).
+-    // UNVERIFIED which core that is on this family -- see T8132_BOOT_CPU_UID.
++    // Verified on J715 (M4): boot CPU is cluster 1 P-core 0 (UID 6, MPIDR 0x10100).
+     //
+     // The table is sized to the die. AcpiPlatformDxe removes entries for cores
+     // the live ADT does not report before installing it, because leaving a
+     // phantom core enabled makes Windows issue PSCI CPU_ON for it and answer
+     // the failure with SYSTEM_RESET.
+     //
++    EFI_ACPI_6_3_GICC_STRUCTURE_INIT( // cluster 1 P-core 0 (BSP)
++        6, 6, GET_MPIDR(0, 1, 1, 0), EFI_ACPI_6_3_GIC_ENABLED,
++        T8132_PMU_IRQ_UNKNOWN, 0, 0, 0, 25, 0 /* GicRBase */, 1, 0),
++
+     EFI_ACPI_6_3_GICC_STRUCTURE_INIT( // cluster 0 E-core 0
+         0, 0, GET_MPIDR(0, 0, 0, 0), EFI_ACPI_6_3_GIC_ENABLED,
+         T8132_PMU_IRQ_UNKNOWN, 0, 0, 0, 25, 0 /* GicRBase */, 0, 0),
+-
+     EFI_ACPI_6_3_GICC_STRUCTURE_INIT( // cluster 0 E-core 1
+         1, 1, GET_MPIDR(0, 0, 0, 1), EFI_ACPI_6_3_GIC_ENABLED,
+         T8132_PMU_IRQ_UNKNOWN, 0, 0, 0, 25, 0 /* GicRBase */, 0, 0),
+@@ -103,9 +106,6 @@ MULTIPLE_APIC_DESCRIPTION_TABLE  Madt = {
+     EFI_ACPI_6_3_GICC_STRUCTURE_INIT( // cluster 0 E-core 5
+         5, 5, GET_MPIDR(0, 0, 0, 5), EFI_ACPI_6_3_GIC_ENABLED,
+         T8132_PMU_IRQ_UNKNOWN, 0, 0, 0, 25, 0 /* GicRBase */, 0, 0),
+-    EFI_ACPI_6_3_GICC_STRUCTURE_INIT( // cluster 1 P-core 0
+-        6, 6, GET_MPIDR(0, 1, 1, 0), EFI_ACPI_6_3_GIC_ENABLED,
+-        T8132_PMU_IRQ_UNKNOWN, 0, 0, 0, 25, 0 /* GicRBase */, 1, 0),
+     EFI_ACPI_6_3_GICC_STRUCTURE_INIT( // cluster 1 P-core 1
+         7, 7, GET_MPIDR(0, 1, 1, 1), EFI_ACPI_6_3_GIC_ENABLED,
+         T8132_PMU_IRQ_UNKNOWN, 0, 0, 0, 25, 0 /* GicRBase */, 1, 0),
+diff --git a/Silicon/Apple/T8132FamilyPkg/AcpiTables/T8132Topology.h b/Silicon/Apple/T8132FamilyPkg/AcpiTables/T8132Topology.h
+index e1a7db5..51639ea 100644
+--- a/Silicon/Apple/T8132FamilyPkg/AcpiTables/T8132Topology.h
++++ b/Silicon/Apple/T8132FamilyPkg/AcpiTables/T8132Topology.h
+@@ -51,10 +51,10 @@
+ #define T8132_CLUSTER1_EFFICIENCY    1
+ //
+ // The core the firmware boots on must be the MADT's first GICC entry
+-// (ACPI 6.3 section 5.2.12.14). UID 0 is correct for every SoC we have
+-// measured except T8142, where m1n1 comes up on a P-core. UNVERIFIED here.
++// (ACPI 6.3 section 5.2.12.14). Measured on physical J715 (M4): Aura enters
++// firmware on CPU 6 (cluster 1 P-core 0, MPIDR 0x00010100).
+ //
+-#define T8132_BOOT_CPU_UID 0
++#define T8132_BOOT_CPU_UID 6
+ 
+ //
+ // Architected timer GSIVs, kept in step with T8132FamilyPkg.dsc.inc. Arbitrary:
+diff --git a/Silicon/Apple/T8132FamilyPkg/Library/MemoryInitPeiLib/MemoryInitPeiLib.c b/Silicon/Apple/T8132FamilyPkg/Library/MemoryInitPeiLib/MemoryInitPeiLib.c
+index 138ed38..77719f0 100644
+--- a/Silicon/Apple/T8132FamilyPkg/Library/MemoryInitPeiLib/MemoryInitPeiLib.c
++++ b/Silicon/Apple/T8132FamilyPkg/Library/MemoryInitPeiLib/MemoryInitPeiLib.c
+@@ -350,6 +350,16 @@ EFI_STATUS EFIAPI MemoryPeim(IN EFI_PHYSICAL_ADDRESS UefiMemoryBase, IN UINT64 U
+     DEBUG ((DEBUG_INFO, "MemoryInitPeiLib: no appended ramdisk header at FdTop 0x%lx\n", FdTop));
+   }
+ 
++#if defined(J715_DXE_SMOKE)
++  //
++  // EarlySetup copied boot_args and the live ADT to these fixed addresses
++  // inside system RAM, and every later phase reads the ADT from there. Keep
++  // DXE allocations off them: one boot_args page plus the 2 MiB ADT cap that
++  // EarlySetup enforces.
++  //
++  ReserveMemoryRegion (FixedPcdGet64 (PcdBootArgsPointer), SIZE_16KB + SIZE_2MB);
++#endif
++
+   //reserve secondary stacks carveouts passed into cpm-impl-reg
+   for(int i = 0; i < PcdGet32(PcdCoreCount); i++){
+     CHAR8 CpuNodeName[14];
+diff --git a/Silicon/Apple/T8132FamilyPkg/Library/MemoryInitPeiLib/MemoryInitPeiLib.inf b/Silicon/Apple/T8132FamilyPkg/Library/MemoryInitPeiLib/MemoryInitPeiLib.inf
+index 0412359..ef885b2 100644
+--- a/Silicon/Apple/T8132FamilyPkg/Library/MemoryInitPeiLib/MemoryInitPeiLib.inf
++++ b/Silicon/Apple/T8132FamilyPkg/Library/MemoryInitPeiLib/MemoryInitPeiLib.inf
+@@ -47,6 +47,7 @@
+   gArmTokenSpaceGuid.PcdFdSize
+ 
+   gAppleSiliconPkgTokenSpaceGuid.PcdSystemMemoryUefiRegionSize
++  gAppleSiliconPkgTokenSpaceGuid.PcdBootArgsPointer
+ 
+   gEmbeddedTokenSpaceGuid.PcdMemoryTypeEfiACPIReclaimMemory
+   gEmbeddedTokenSpaceGuid.PcdMemoryTypeEfiACPIMemoryNVS
+diff --git a/Silicon/Apple/T8132FamilyPkg/T8132FamilyPkg.dsc.inc b/Silicon/Apple/T8132FamilyPkg/T8132FamilyPkg.dsc.inc
+index 38f9689..fab448f 100644
+--- a/Silicon/Apple/T8132FamilyPkg/T8132FamilyPkg.dsc.inc
++++ b/Silicon/Apple/T8132FamilyPkg/T8132FamilyPkg.dsc.inc
+@@ -31,6 +31,11 @@
+   gAppleSiliconPkgTokenSpaceGuid.PcdFrameBufferSize|0x0
+ 
+ [PcdsFixedAtBuild.common]
++  # AcpiPlatformDxe locates the SoC tables by this file GUID; it must equal
++  # T8132FamilyPkg/AcpiTables/CPUAcpiTables.inf's FILE_GUID, not the package
++  # default (d1430d86-..., the T602X-style GUID), or DXE ASSERTs with
++  # "Failed to locate SoC specific tables".
++  gAppleSiliconPkgTokenSpaceGuid.PcdSocAcpiTableStorageFile|{ 0x72, 0x7a, 0xfe, 0xa8, 0x63, 0x1b, 0x0e, 0x57, 0x90, 0xdb, 0x27, 0x3f, 0x28, 0xd0, 0x8f, 0xf5 }
+   #
+   # Timer GSIVs. Arbitrary: on Apple silicon the architected timers are per-CPU
+   # FIQs rather than GIC PPIs, so these numbers only have to agree between the
+@@ -51,8 +56,30 @@
+   # UNVERIFIED: these must match where m1n1 actually deposits the boot args and
+   # the ADT on this family. Inside DRAM is necessary, not sufficient.
+   #
+-  gAppleSiliconPkgTokenSpaceGuid.PcdBootArgsPointer|0xA20000000
+-  gAppleSiliconPkgTokenSpaceGuid.PcdAdtPointer|0xA20004000
++!ifdef J715_PREPI_SMOKE
++!if $(J715_PREPI_SMOKE) == TRUE
++  # Reserve these locations within the guest RAM window before entering Mu.
++  # EarlySetup checks the live bounds before using either address.
++  DEFINE T8132_BOOT_ARGS_POINTER = 0x10220000000
++  DEFINE T8132_ADT_POINTER = 0x10220004000
++!endif
++!endif
++!ifdef J715_DXE_SMOKE
++!if $(J715_DXE_SMOKE) == TRUE
++  # The DXE smoke gives Mu one 1 GiB guest RAM window at 0x10140000000,
++  # chosen clear of every live J715 carveout. The copies sit 64 MiB in, above
++  # the FD and Aura's source handoff and below the top-of-RAM UEFI region;
++  # MemoryInitPeiLib reserves them so DXE allocations cannot overwrite the ADT.
++  DEFINE T8132_BOOT_ARGS_POINTER = 0x10144000000
++  DEFINE T8132_ADT_POINTER = 0x10144004000
++!endif
++!endif
++!ifndef T8132_BOOT_ARGS_POINTER
++  DEFINE T8132_BOOT_ARGS_POINTER = 0xA20000000
++  DEFINE T8132_ADT_POINTER = 0xA20004000
++!endif
++  gAppleSiliconPkgTokenSpaceGuid.PcdBootArgsPointer|$(T8132_BOOT_ARGS_POINTER)
++  gAppleSiliconPkgTokenSpaceGuid.PcdAdtPointer|$(T8132_ADT_POINTER)
+   gAppleSiliconPkgTokenSpaceGuid.PcdSmbiosCpuIdentifier|"T8132"
+   gAppleSiliconPkgTokenSpaceGuid.PcdSmbiosCpuModel|"Apple M4"
+ 
+diff --git a/Silicon/Apple/T8140FamilyPkg/T8140FamilyPkg.dsc.inc b/Silicon/Apple/T8140FamilyPkg/T8140FamilyPkg.dsc.inc
+index ff6175a..d38f211 100644
+--- a/Silicon/Apple/T8140FamilyPkg/T8140FamilyPkg.dsc.inc
++++ b/Silicon/Apple/T8140FamilyPkg/T8140FamilyPkg.dsc.inc
+@@ -31,6 +31,11 @@
+   gAppleSiliconPkgTokenSpaceGuid.PcdFrameBufferSize|0x0
+ 
+ [PcdsFixedAtBuild.common]
++  # AcpiPlatformDxe locates the SoC tables by this file GUID; it must equal
++  # T8140FamilyPkg/AcpiTables/CPUAcpiTables.inf's FILE_GUID (7525a0ab-...), not
++  # the package default (d1430d86-...), or DXE ASSERTs with
++  # "Failed to locate SoC specific tables".
++  gAppleSiliconPkgTokenSpaceGuid.PcdSocAcpiTableStorageFile|{ 0xab, 0xa0, 0x25, 0x75, 0xf6, 0x89, 0xf5, 0x50, 0x88, 0x52, 0x77, 0xbc, 0xca, 0x10, 0xcd, 0xdc }
+   #
+   # Timer GSIVs. Arbitrary: on Apple silicon the architected timers are per-CPU
+   # FIQs rather than GIC PPIs, so these numbers only have to agree between the
+diff --git a/Tests/e2e/mtp-admission-host.c b/Tests/e2e/mtp-admission-host.c
+index 6c06c78..50a3a0d 100644
+--- a/Tests/e2e/mtp-admission-host.c
++++ b/Tests/e2e/mtp-admission-host.c
+@@ -74,6 +74,11 @@ int main(int argc, char **argv) {
+     if(test==6) memcpy(&header->OemTableId,"OTHERMTP",8);
+     if(test==7) header->Signature=SIGNATURE_32('D','S','D','T');
+     if(test==8) PropertyLength=0;
++    if(test>=9) {
++        memcpy(&header->OemTableId,"J715MTP",8);
++        Present=test!=9;
++        Property[0]=test==10?0:1;
++    }
+     VOID *CurrentTable=bytes;
+     int Published=0;
+     for (int Instance=0;Instance<1;Instance++) {
+diff --git a/Tests/e2e/mtp-admission.py b/Tests/e2e/mtp-admission.py
+index deab5cf..4424ce1 100644
+--- a/Tests/e2e/mtp-admission.py
++++ b/Tests/e2e/mtp-admission.py
+@@ -38,9 +38,9 @@ def main():
+         run(['iasl','-p',out/'MTP',out/'sources'/ASL],'iasl.log')
+         run(['clang','-std=c17','-Wall','-Wextra','-Werror','-Wno-unused-function','-fsanitize=address,undefined',
+              '-I',out,out/'sources/Tests/e2e/mtp-admission-host.c','-o',out/'mtp-host'],'compile.log')
+-        for case in [2] if args.expect_unfixed else range(9):
++        for case in [2] if args.expect_unfixed else range(12):
+             result=json.loads(run([out/'mtp-host',out/'MTP.aml',case],f'case-{case}.log'))
+-            expected=1 if args.expect_unfixed or case in [0,1,6,7] else 0
++            expected=1 if args.expect_unfixed or case in [0,1,6,7,10] else 0
+             assert result['published']==expected and result['freed']==(not expected)
+             report['cases'].append(result)
+         report.update(result='unfixed-reproduced' if args.expect_unfixed else 'passed',aml_sha256=sha(out/'MTP.aml'),
+diff --git a/Tools/j715-ramdisk-smoke.py b/Tools/j715-ramdisk-smoke.py
+new file mode 100644
+index 0000000..d3787ee
+--- /dev/null
++++ b/Tools/j715-ramdisk-smoke.py
+@@ -0,0 +1,341 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: MIT
++"""Build the J715 RAM disk smoke image: GPT + FAT32 with \\EFI\\BOOT\\BOOTAA64.EFI.
++
++The layout is the one j804-winpe-ramdisk.py gives Windows media, so the image
++exercises the same Mu path WinPE will take:
++
++  LBA 0        protective MBR
++  LBA 1..33    GPT, one Microsoft Basic Data partition, unique GUID
++               4E544153-492D-4742-9414-000000000002 (BootRamdiskHelperDxe
++               boots exactly that partition)
++  LBA 2048..   FAT32, 512-byte clusters (FAT32 needs >= 65525 clusters, so
++               the partition is at least ~34 MiB)
++                 EFI/BOOT/BOOTAA64.EFI   the application given with --efi
++                 J715/MARKER.BIN         4100 bytes, byte i = (i * 31 + 7) & 0xff,
++                                         read back by J715RamDiskBootApp
++                                         (J715SmokeRecord.h J715_RDK_MARKER_SIZE)
++
++Outputs in --out-dir:
++  J715-RDK.img        the disk image (for the FV: AURORA_J715_RAMDISK_IMAGE)
++  hdr-J715-RDK.bin    the NTASIRDK v2 header, so the same image can later be
++                      appended after the FD (the large-WinPE path)
++  MANIFEST-J715-RDK.txt
++
++The FAT32 volume is written here (standard library only, no mtools), byte for
++byte reproducible. GPT writing and the final check are j804-winpe-ramdisk.py's
++own write_gpt() and check_image(), the mirror of the AppendedRamdisk.h
++validators.
++
++usage: j715-ramdisk-smoke.py --efi J715RamDiskBootApp.efi --out-dir DIR [--size-mib 48]
++"""
++
++import argparse
++import hashlib
++import importlib.util
++import pathlib
++import struct
++import sys
++import zlib
++
++HERE = pathlib.Path(__file__).resolve().parent
++_spec = importlib.util.spec_from_file_location("j804_winpe_ramdisk", HERE / "j804-winpe-ramdisk.py")
++j804 = importlib.util.module_from_spec(_spec)
++_spec.loader.exec_module(j804)
++
++SECTOR = 512
++MIB = 1 << 20
++NAME = "J715-RDK"
++LABEL = "J715RDK"
++SERIAL = 0x3531374A                     # "J715"
++MARKER_SIZE = 4100
++RESERVED_SECTORS = 32
++NUM_FATS = 2
++# 2026-12-13 00:00:00, fixed so the image is reproducible.
++FAT_DATE = ((2026 - 1980) << 9) | (12 << 5) | 13
++FAT_TIME = 0
++ATTR_DIRECTORY = 0x10
++ATTR_ARCHIVE = 0x20
++ATTR_VOLUME_ID = 0x08
++EOC = 0x0FFFFFFF
++
++
++def die(msg):
++    print(f"j715-ramdisk-smoke: {msg}", file=sys.stderr)
++    sys.exit(1)
++
++
++def marker_bytes():
++    return bytes((i * 31 + 7) & 0xFF for i in range(MARKER_SIZE))
++
++
++def is_short(component):
++    stem, dot, ext = component.upper().partition(".")
++    return (1 <= len(stem) <= 8 and len(ext) <= 3 and "." not in ext and
++            (ext or not dot) and all(c.isalnum() or c in "_-" for c in stem + ext))
++
++
++def short_name(component):
++    stem, _, ext = component.upper().partition(".")
++    if not is_short(component):
++        die(f"{component!r} is not a plain 8.3 name")
++    return (stem.ljust(8) + ext.ljust(3)).encode("ascii")
++
++
++def lfn_checksum(name11):
++    s = 0
++    for b in name11:
++        s = (((s & 1) << 7) | (s >> 1)) + b & 0xFF
++    return s
++
++
++def names_for(components):
++    """Directory entries' names: [(component, short11, needs_lfn)], with
++    Windows-style NAME~N.EXT short aliases for long or mixed names."""
++    used = set()
++    out = []
++    for comp in components:
++        if is_short(comp):
++            s = short_name(comp)
++            if s in used:
++                die(f"duplicate name {comp!r}")
++            used.add(s)
++            out.append((comp, s, False))
++            continue
++        base, dot, ext = comp.rpartition(".") if "." in comp[1:] else (comp, "", "")
++        clean = lambda x: "".join(c for c in x.upper() if c.isalnum() or c in "_-")
++        base, ext = clean(base) or "X", clean(ext)[:3]
++        for n in range(1, 1000):
++            tail = f"~{n}"
++            s = (base[:8 - len(tail)] + tail).ljust(8).encode() + ext.ljust(3).encode()
++            if s not in used:
++                break
++        used.add(s)
++        out.append((comp, s, True))
++    return out
++
++
++def lfn_entries(name, short11):
++    """VFAT long-name entries for name, in on-disk order (last part first)."""
++    units = list(name.encode("utf-16-le"))
++    chars = [name.encode("utf-16-le")[i:i + 2] for i in range(0, len(units), 2)]
++    chars.append(b"\0\0")
++    while len(chars) % 13:
++        chars.append(b"\xff\xff")
++    parts = [chars[i:i + 13] for i in range(0, len(chars), 13)]
++    if len(parts) > 20:
++        die(f"{name!r} is too long")
++    csum = lfn_checksum(short11)
++    raw = []
++    for seq, part in enumerate(parts, 1):
++        e = bytearray(32)
++        e[0] = seq | (0x40 if seq == len(parts) else 0)
++        e[1:11] = b"".join(part[0:5])
++        e[11] = 0x0F
++        e[13] = csum
++        e[14:26] = b"".join(part[5:11])
++        e[28:32] = b"".join(part[11:13])
++        raw.append(bytes(e))
++    return b"".join(reversed(raw))
++
++
++def dir_entry(name11, attr, cluster, size):
++    return struct.pack("<11sBBBHHHHHHHI", name11, attr, 0, 0, FAT_TIME, FAT_DATE, FAT_DATE,
++                       cluster >> 16, FAT_TIME, FAT_DATE, cluster & 0xFFFF, size)
++
++
++def fat32_volume(part_sectors, hidden_sectors, files):
++    """Return the FAT32 volume (bytes) holding files: [("A/B/C.EXT", data)]."""
++    fat_sectors = 1
++    while True:
++        clusters = part_sectors - RESERVED_SECTORS - NUM_FATS * fat_sectors
++        needed = ((clusters + 2) * 4 + SECTOR - 1) // SECTOR
++        if needed <= fat_sectors:
++            break
++        fat_sectors = needed
++    clusters = part_sectors - RESERVED_SECTORS - NUM_FATS * fat_sectors
++    if clusters < 65525:
++        die(f"{clusters} clusters: a FAT32 volume needs at least 65525 (use a larger --size-mib)")
++
++    # Directory tree. Every directory takes one 512-byte cluster (16 entries).
++    dirs = {"": []}
++    for path, _ in files:
++        parts = path.split("/")
++        for i in range(1, len(parts)):
++            d = "/".join(parts[:i])
++            if d not in dirs:
++                dirs[d] = []
++                dirs["/".join(parts[:i - 1])].append(("dir", parts[i - 1], d))
++        dirs["/".join(parts[:-1])].append(("file", parts[-1], path))
++
++    fat = [0] * (clusters + 2)
++    fat[0] = 0x0FFFFF00 | 0xF8
++    fat[1] = EOC
++    next_cluster = [2]
++
++    def alloc(count):
++        first = next_cluster[0]
++        for c in range(first, first + count):
++            fat[c] = c + 1
++        fat[first + count - 1] = EOC
++        next_cluster[0] += count
++        return first
++
++    # Entry counts first (LFN entries included), so each directory gets as
++    # many clusters as it needs. "." and ".." in subdirectories, label in root.
++    dir_names = {d: names_for([name for _, name, _ in entries]) for d, entries in dirs.items()}
++
++    def dir_entry_count(d):
++        n = 1 if d == "" else 2
++        for comp, s, lfn in dir_names[d]:
++            n += 1 + (len(lfn_entries(comp, s)) // 32 if lfn else 0)
++        return n
++
++    dir_clusters = {d: max(1, (dir_entry_count(d) * 32 + SECTOR - 1) // SECTOR) for d in dirs}
++    dir_cluster = {"": alloc(dir_clusters[""])}     # root directory starts at cluster 2
++    for d in sorted(dirs, key=lambda s: (s.count("/"), s)):
++        if d:
++            dir_cluster[d] = alloc(dir_clusters[d])
++    file_cluster = {}
++    data = dict(files)
++    for path, blob in files:
++        file_cluster[path] = alloc(max(1, (len(blob) + SECTOR - 1) // SECTOR))
++    if next_cluster[0] > clusters + 2:
++        die("files do not fit")
++
++    data_start = RESERVED_SECTORS + NUM_FATS * fat_sectors
++    vol = bytearray(part_sectors * SECTOR)
++
++    def cluster_offset(c):
++        return (data_start + c - 2) * SECTOR
++
++    for d, entries in dirs.items():
++        raw = b""
++        if d == "":
++            raw += dir_entry(LABEL.ljust(11).encode("ascii"), ATTR_VOLUME_ID, 0, 0)
++        else:
++            parent = d.rpartition("/")[0]
++            raw += dir_entry(b".          ", ATTR_DIRECTORY, dir_cluster[d], 0)
++            raw += dir_entry(b"..         ", ATTR_DIRECTORY, dir_cluster[parent] if parent else 0, 0)
++        for (kind, name, full), (comp, s, lfn) in zip(entries, dir_names[d]):
++            if lfn:
++                raw += lfn_entries(comp, s)
++            if kind == "dir":
++                raw += dir_entry(s, ATTR_DIRECTORY, dir_cluster[full], 0)
++            else:
++                raw += dir_entry(s, ATTR_ARCHIVE, file_cluster[full], len(data[full]))
++        assert len(raw) <= dir_clusters[d] * SECTOR
++        off = cluster_offset(dir_cluster[d])
++        vol[off:off + len(raw)] = raw
++    for path, blob in files:
++        off = cluster_offset(file_cluster[path])
++        vol[off:off + len(blob)] = blob
++
++    fat_bytes = b"".join(struct.pack("<I", e) for e in fat).ljust(fat_sectors * SECTOR, b"\0")
++    for i in range(NUM_FATS):
++        off = (RESERVED_SECTORS + i * fat_sectors) * SECTOR
++        vol[off:off + len(fat_bytes)] = fat_bytes
++
++    bs = bytearray(SECTOR)
++    bs[0:3] = b"\xEB\x58\x90"
++    bs[3:11] = b"MSWIN4.1"
++    struct.pack_into("<HBHBHHBHHHII", bs, 11, SECTOR, 1, RESERVED_SECTORS, NUM_FATS, 0, 0,
++                     0xF8, 0, 63, 255, hidden_sectors, part_sectors)
++    struct.pack_into("<IHHIHH12sBBBI11s8s", bs, 36, fat_sectors, 0, 0, dir_cluster[""], 1, 6,
++                     b"\0" * 12, 0x80, 0, 0x29, SERIAL, LABEL.ljust(11).encode("ascii"),
++                     b"FAT32   ")
++    bs[510:512] = b"\x55\xAA"
++
++    fsinfo = bytearray(SECTOR)
++    struct.pack_into("<I", fsinfo, 0, 0x41615252)
++    struct.pack_into("<III", fsinfo, 484, 0x61417272, clusters + 2 - next_cluster[0], next_cluster[0])
++    struct.pack_into("<I", fsinfo, 508, 0xAA550000)
++
++    for base in (0, 6):                       # boot sector + FSInfo, then the backup copy
++        vol[base * SECTOR:(base + 1) * SECTOR] = bs
++        vol[(base + 1) * SECTOR:(base + 2) * SECTOR] = fsinfo
++    return bytes(vol), clusters, fat_sectors
++
++
++def sha256(path):
++    return hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
++
++
++def main():
++    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
++    ap.add_argument("--efi", type=pathlib.Path, help="AArch64 UEFI application for EFI/BOOT/BOOTAA64.EFI")
++    ap.add_argument("--file", action="append", default=[], metavar="DST=SRC",
++                    help="extra file, e.g. EFI/Microsoft/Boot/BCD=/Volumes/X/efi/microsoft/boot/bcd "
++                         "(DST=SRC with DST EFI/BOOT/BOOTAA64.EFI replaces --efi)")
++    ap.add_argument("--out-dir", required=True, type=pathlib.Path)
++    ap.add_argument("--size-mib", type=int, default=48, help="FAT32 partition size (default 48)")
++    a = ap.parse_args()
++
++    extra = []
++    for spec in a.file:
++        if "=" not in spec:
++            die(f"--file {spec!r}: use DST=SRC")
++        dst, src = spec.split("=", 1)
++        extra.append((dst.strip("/").replace("\\", "/"), pathlib.Path(src).read_bytes()))
++    boot = [blob for dst, blob in extra if dst.upper() == "EFI/BOOT/BOOTAA64.EFI"]
++    if a.efi:
++        if boot:
++            die("give BOOTAA64.EFI with --efi or --file, not both")
++        boot = [a.efi.read_bytes()]
++        extra.insert(0, ("EFI/BOOT/BOOTAA64.EFI", boot[0]))
++    if len(boot) != 1:
++        die("need exactly one EFI/BOOT/BOOTAA64.EFI")
++    efi = boot[0]
++    if efi[:2] != b"MZ":
++        die("BOOTAA64.EFI is not a PE image")
++    pe = struct.unpack_from("<I", efi, 0x3C)[0]
++    if efi[pe:pe + 4] != b"PE\0\0" or struct.unpack_from("<H", efi, pe + 4)[0] != 0xAA64:
++        die("BOOTAA64.EFI is not an AArch64 (0xAA64) PE image")
++
++    files = extra + [("J715/MARKER.BIN", marker_bytes())]
++    if len({p.upper() for p, _ in files}) != len(files):
++        die("duplicate destination path")
++    part_bytes = a.size_mib * MIB
++    part_first = j804.PART_START_LBA
++    part_sectors = part_bytes // SECTOR
++    part_last = part_first + part_sectors - 1
++    total_bytes = part_first * SECTOR + part_bytes + MIB
++
++    vol, clusters, fat_sectors = fat32_volume(part_sectors, part_first, files)
++    a.out_dir.mkdir(parents=True, exist_ok=True)
++    img = a.out_dir / f"{NAME}.img"
++    with open(img, "wb") as f:
++        f.truncate(total_bytes)
++        f.seek(part_first * SECTOR)
++        f.write(vol)
++    j804.write_gpt(img, total_bytes // SECTOR, part_first, part_last, LABEL)
++
++    size = img.stat().st_size
++    crc = j804.crc32_file(img, size)
++    hdr = struct.pack("<8sIIQI", j804.HDR_SIGNATURE, j804.HDR_VERSION, j804.HDR_SIZE, size, crc)
++    hdr += struct.pack("<I", zlib.crc32(hdr) & 0xFFFFFFFF)
++    hdr_path = a.out_dir / f"hdr-{NAME}.bin"
++    hdr_path.write_bytes(hdr.ljust(j804.HDR_SIZE, b"\0"))
++    chk = j804.check_image(img, hdr_path)
++
++    lines = [
++        f"J715 RAM disk smoke image (j715-ramdisk-smoke.py)",
++        "",
++        f"  {sha256(img)}  {size:>9}  {img.name}",
++        f"  {sha256(hdr_path)}  {j804.HDR_SIZE:>9}  {hdr_path.name}",
++        f"  GPT partition 1 LBA {part_first}-{part_last}, Basic Data, unique GUID "
++        f"{str(j804.PART_GUID).upper()}, label {LABEL}",
++        f"  FAT32: {clusters} clusters of 512 bytes, {fat_sectors} sectors per FAT, "
++        f"serial {SERIAL:08X}",
++        f"  header: NTASIRDK v2, ImageCrc32 {chk['image_crc32']:#010x}, reservation {chk['reservation']:#x}",
++        "  host check (j804 check_image, mirror of AppendedRamdisk.h validators): PASS",
++        "  files:",
++    ]
++    for path, blob in files:
++        lines.append(f"    {hashlib.sha256(blob).hexdigest()}  {len(blob):>9}  {path}")
++    (a.out_dir / f"MANIFEST-{NAME}.txt").write_text("\n".join(lines) + "\n")
++    print("\n".join(lines))
++
++
++if __name__ == "__main__":
++    main()

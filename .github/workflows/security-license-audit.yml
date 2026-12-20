@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: MIT
+name: Security, License & Hardware Safety Audit
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: Secret, License & Safety Invariants
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Run safety, secret, proprietary-blob & license invariant check
+        run: python3 tools/check_invariants.py
+
+      - name: Validate patches/manifest.json references
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, sys
+          root = pathlib.Path(".")
+          manifest = json.loads((root / "patches/manifest.json").read_text(encoding="utf-8"))
+          missing = []
+          for name, entry in manifest.get("upstreams", {}).items():
+              for p in entry.get("patches", []):
+                  if not (root / p).exists():
+                      missing.append(f"{name}: {p}")
+              if "overlay" in entry and not (root / entry["overlay"]).exists():
+                  missing.append(f"{name}: {entry['overlay']}")
+          if missing:
+              print("Missing manifest paths:", missing, file=sys.stderr)
+              sys.exit(1)
+          print("patches/manifest.json validated OK.")
+          PY

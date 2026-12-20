@@ -1,0 +1,57 @@
+# Build outputs
+build/
+out/
+dist/
+packages/
+staging/
+*.obj
+*.o
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.sys
+*.dll
+*.exe
+*.cat
+*.msi
+*.msix
+*.cab
+*.wim
+*.iso
+*.fd
+*.macho
+
+# Signing keys & certificates (NEVER commit private keys)
+*.pfx
+*.p12
+*.pvk
+*.key
+*.pem
+*.spc
+*.cer
+!LICENSES/*
+
+# Proprietary Apple / Microsoft firmware & calibration blobs (NEVER commit)
+*.ftab
+*.im4p
+*.img4
+*.trx
+*.clm_blob
+*.txcap_blob
+tpmtfw.bin
+firmware.tar
+vendorfw/
+*.dat
+
+# OS / Editor / Python / Node
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc
+.venv/
+.vs/
+.vscode/
+*.user
+*.suo
+*.log

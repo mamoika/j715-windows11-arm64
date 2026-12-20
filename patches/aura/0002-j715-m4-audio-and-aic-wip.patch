@@ -1,0 +1,525 @@
+diff --git a/Makefile b/Makefile
+index ae5a7d4b..eb7a0137 100644
+--- a/Makefile
++++ b/Makefile
+@@ -361,7 +361,7 @@ HV_OBJECTS := $(patsubst %,hv/windows/%, \
+ 	gpu_t8152_admit.o gpu_t8152_power.o gpu_t8152_power_recipe.o gpu_t8152_probe.o \
+ 	gpu_t8152_g2.o gpu_t8152_g2_recipe.o gpu_t8152_uat.o hv_gpu.o \
+ 	input_model.o hv_input.o scanout_model.o hv_scanout.o \
+-	hv_cppc.o hv_power.o hv_borealis_j804.o hv_audio_j804.o hv_pmp_j804.o hv_isp_j804.o hv_sep_j804.o hv_sdxc_j804.o hv_avd_j804.o hv_ave_j804.o hv_ane_j804.o j804_n1.o \
++	hv_cppc.o hv_power.o hv_borealis_j804.o hv_audio_j804.o hv_audio_j715.o hv_pmp_j804.o hv_isp_j804.o hv_sep_j804.o hv_sdxc_j804.o hv_avd_j804.o hv_ave_j804.o hv_ane_j804.o j804_n1.o \
+ 	hv_logstrip.o windows_gpu_fw.o \
+ 	mtp_scm.o mtp_dart_t8152.o hid_desc.o input_kbd.o input_tp.o input_ptp.o input_haptics.o mtp_bringup.o hv_mtp_t8152.o) \
+ 	hv/hv_vm.o hv/hv_virtio.o hv/hv_vuart.o hv/hv_wdt.o hv/hv_sprr.o
+diff --git a/src/hv/windows/hv_aic_alias.c b/src/hv/windows/hv_aic_alias.c
+index 4a034fde..fac4928c 100644
+--- a/src/hv/windows/hv_aic_alias.c
++++ b/src/hv/windows/hv_aic_alias.c
+@@ -379,15 +379,31 @@ static const struct hv_aic_alias hv_aic_aliases_t6030[] = {
+     {818, 818},  /* sgx: GPU ASC (< 1020 identity) */
+ };
+ 
+-static const struct hv_aic_alias hv_aic_aliases_t8132[] = {
++static struct hv_aic_alias hv_aic_aliases_t8132[3 + 16] = {
+     {995, 1341}, /* usb-drd1: left-rear USB-C, dwc3 xHCI */
+     {991, 1093}, /* dockchannel-mtp: free GSIV on the J715 ADT */
++    {992, 996},  /* gfx-asc: G16G GPU ASC recv-not-empty (AIC 996) */
+ };
++static u32 hv_aic_aliases_t8132_msi_count = 0;
++
++void hv_aic_alias_t8132_msi(u32 aic_msi_base)
++{
++    if (chip_id != T8132 || aic_msi_base == 0)
++        return;
++    for (u32 i = 0; i < 16; i++) {
++        hv_aic_aliases_t8132[3 + i].published = 136U + i;
++        hv_aic_aliases_t8132[3 + i].physical = aic_msi_base + i;
++    }
++    __atomic_store_n(&hv_aic_aliases_t8132_msi_count, 16U, __ATOMIC_RELEASE);
++}
+ 
+ static const struct hv_aic_alias *hv_aic_alias_table(u32 *count)
+ {
+     if (chip_id == T8132) {
+-        *count = board_id == 0x2e ? ARRAY_SIZE(hv_aic_aliases_t8132) : 1;
++        u32 base = board_id == 0x2e ? 3U : 1U;
++        *count = base + (board_id == 0x2e ? __atomic_load_n(&hv_aic_aliases_t8132_msi_count,
++                                                            __ATOMIC_ACQUIRE)
++                                          : 0U);
+         return hv_aic_aliases_t8132;
+     }
+     /*
+diff --git a/src/hv/windows/hv_aic_alias.h b/src/hv/windows/hv_aic_alias.h
+index 0b8123c1..28fc7276 100644
+--- a/src/hv/windows/hv_aic_alias.h
++++ b/src/hv/windows/hv_aic_alias.h
+@@ -88,4 +88,10 @@ int hv_aic_alias_t8152_gpu(const u32 lines[4], bool live);
+  */
+ int hv_aic_alias_t8152_ane(u32 line, bool live);
+ 
++/*
++ * T8132 (J715): bind GICv2m SPIs 136..151 to apcie hardware AIC MSI lines
++ * [aic_msi_base, aic_msi_base + 15] read from live ADT /arm-io/apcie.
++ */
++void hv_aic_alias_t8132_msi(u32 aic_msi_base);
++
+ #endif
+diff --git a/src/hv/windows/hv_audio_j804.h b/src/hv/windows/hv_audio_j804.h
+index 1df7ac66..ad2614a8 100644
+--- a/src/hv/windows/hv_audio_j804.h
++++ b/src/hv/windows/hv_audio_j804.h
+@@ -31,6 +31,10 @@ struct exc_info;
+ #define J804_AUDIO_FLAG_SPKR_READY       (1U << 2)
+ #define J804_AUDIO_FLAG_BOP_VALID        (1U << 3)
+ #define J804_AUDIO_FLAG_SENSOR_CAL_VALID (1U << 4)
++#define J813_AUDIO_FLAG_DCBLK_VALID      (1U << 8)
++
++#define J813_AUDIO_EXT_MAGIC 0x5458334AU /* "J3XT" */
++#define J715_AUDIO_BOARD_ID  0x2EU
+ 
+ #define J804_AOP_CAL_MAX_BYTES 128U
+ 
+@@ -61,6 +65,16 @@ struct j804_audio_handoff {
+     u32 reserved1;
+     struct j804_aop_cal_slot accel_cal[3];
+     struct j804_aop_cal_slot gyro_cal[3];
++    /* Board extension (offset 1008), append-only, matches AppleAopT8152Core.h. */
++    u32 ext_magic;
++    u32 ext_board_id;
++    u64 ext_dva_leap_base;
++    u32 ext_amp_count;
++    u8 ext_amp_dcblk[4];
++    u32 ext_dart_mapped_mask;
++    u32 ext_dart_protect;
++    u32 ext_dart_tcr[4];
++    u32 ext_dart_ttbr[4];
+ };
+ 
+ int hv_audio_j804_prepare(void);
+diff --git a/src/hv/windows/hv_borealis_j804.c b/src/hv/windows/hv_borealis_j804.c
+index b7622ad6..1046dc3e 100644
+--- a/src/hv/windows/hv_borealis_j804.c
++++ b/src/hv/windows/hv_borealis_j804.c
+@@ -14,6 +14,7 @@
+ #include "hv_borealis_j804.h"
+ #include "hv.h"
+ #include "hv_audio_j804.h"
++#include "hv_audio_j715.h"
+ #include "hv_ane_j804.h"
+ #include "hv_avd_j804.h"
+ #include "hv_ave_j804.h"
+@@ -196,7 +197,7 @@ bool hv_borealis_j804_media_caps_hvc(u64 regs[4])
+         return false;
+ 
+     u64 caps = 0;
+-    if (hv_audio_j804_ready())
++    if (hv_audio_j804_ready() || hv_audio_j715_ready())
+         caps |= 1ULL;
+     if (hv_isp_j804_ready())
+         caps |= 2ULL;
+diff --git a/src/hv/windows/hv_j715_mu_dxe_smoke.c b/src/hv/windows/hv_j715_mu_dxe_smoke.c
+index f910d5b0..64d4e516 100644
+--- a/src/hv/windows/hv_j715_mu_dxe_smoke.c
++++ b/src/hv/windows/hv_j715_mu_dxe_smoke.c
+@@ -31,13 +31,17 @@
+ #include "hv.h"
+ #include "hv_ahci.h"
+ #include "hv_ahci_nvme.h"
++#include "hv_aic_alias.h"
++#include "hv_audio_j715.h"
+ #include "iodev.h"
+ #include "malloc.h"
+ #include "mcc.h"
+ #include "memory.h"
+ #include "mtp_handoff.h"
+ #include "nvme.h"
++#include "pcie.h"
+ #include "pmgr.h"
++#include "smc.h"
+ #include "smp.h"
+ #include "soc.h"
+ #include "spmi.h"
+@@ -81,8 +85,13 @@ extern void aura_sha256(const void *data, size_t size, u8 digest[32]);
+ #define DXE_GUEST_BASE       0x10140000000ULL
+ #define DXE_GUEST_SIZE       0x40000000ULL
+ #define DXE_SRC_BA           (DXE_GUEST_BASE + DXE_FD_RESERVATION)
+-#define DXE_WINPE_GUEST_SIZE  0x280000000ULL
++#define DXE_WINPE_GUEST_SIZE     0x280000000ULL
+ #define DXE_WINPE_GUEST_FALLBACK 0xc0000000ULL
++#define DXE_WIFI_DART_PA         0x10122000000ULL
++#define DXE_WIFI_DART_SIZE       0x10000ULL
++#define DXE_WIFI_DART_BASE       0x490000000ULL
++#define DXE_WIFI_PORT0_BASE      0x490028000ULL
++#define DXE_WIFI_GPIO0_BASE      0x39a000000ULL
+ #define DXE_WINPE_FD_PA       (DXE_GUEST_BASE + 0x08000000)
+ #define DXE_WINPE_SRC_BA      (DXE_GUEST_BASE + 0x07000000)
+ #define DXE_DEST_BA          0x10144000000ULL
+@@ -274,6 +283,7 @@ bool hv_j715_mu_dxe_smoke_in_ram(u64 base, u64 size)
+ 
+ static bool dxe_win11_nvme_attached;
+ static const char *dxe_win11_diag = "init";
++static char dxe_wifi_diag[64] = "off";
+ 
+ static unsigned dxe_deadline_seconds(void)
+ {
+@@ -348,6 +358,306 @@ static void j715_adopt_chained_sart(const u8 *start, const u8 *end)
+ #define J715_STG2_OFFSET_BLKS 524288ULL /* +2.0 GiB inside the 2.38 GiB J715WINPE partition */
+ #define J715_STG2_MAX_BYTES   (32ULL << 20)
+ 
++#ifndef J715_MU_DXE_SMOKE_HOST_TEST
++static u32 j715_nwh2_crc32(const u8 *data, size_t len)
++{
++    u32 crc = 0xffffffffU;
++    for (size_t i = 0; i < len; i++) {
++        crc ^= data[i];
++        for (int b = 0; b < 8; b++)
++            crc = (crc >> 1) ^ (0xedb88320U & (u32)-(s32)(crc & 1U));
++    }
++    return ~crc;
++}
++
++static void j715_put_u16(u8 *p, u16 v)
++{
++    p[0] = (u8)v;
++    p[1] = (u8)(v >> 8);
++}
++
++static void j715_put_u32(u8 *p, u32 v)
++{
++    p[0] = (u8)v;
++    p[1] = (u8)(v >> 8);
++    p[2] = (u8)(v >> 16);
++    p[3] = (u8)(v >> 24);
++}
++
++static void j715_put_u64(u8 *p, u64 v)
++{
++    j715_put_u32(p, (u32)v);
++    j715_put_u32(p + 4, (u32)(v >> 32));
++}
++
++static u64 j715_dart_t8110_pte(u64 paddr)
++{
++    return (((paddr >> 14) << 10) & 0x000000fffffffc00ULL) | (0xfffULL << 40) | 1ULL;
++}
++
++static int j715_gpu_carveouts_prepare(u64 guest_base, u64 guest_size)
++{
++    int sgx = adt_path_offset(adt, "/arm-io/sgx");
++    int asc = adt_path_offset(adt, "/arm-io/gfx-asc");
++    if (sgx < 0 || asc < 0)
++        return -1;
++
++    static const char *const kProps[6] = {
++        "gfx-handoff",
++        "gpu-region",
++        "gfx-shared-region",
++        "gfx-shared-l2-region",
++        "gfx-data",
++        "gfx-data-shared-ro",
++    };
++    u64 bases[7] = {0};
++    u64 sizes[7] = {0};
++    u32 mapped = 0;
++
++    for (u32 i = 0; i < 6; i++) {
++        char bname[40], sname[40];
++        u32 blen = 0, slen = 0;
++        snprintf(bname, sizeof(bname), "%s-base", kProps[i]);
++        snprintf(sname, sizeof(sname), "%s-size", kProps[i]);
++        const u64 *bp = adt_getprop(adt, sgx, bname, &blen);
++        const u64 *sp = adt_getprop(adt, sgx, sname, &slen);
++        if (!bp || !sp || blen != sizeof(u64) || slen != sizeof(u64)) {
++            printf("J715 GPU: missing ADT property %s\n", kProps[i]);
++            return -1;
++        }
++        bases[i] = *bp;
++        sizes[i] = *sp;
++    }
++
++    u32 seg_len = 0;
++    const u8 *seg = adt_getprop(adt, asc, "segment-ranges", &seg_len);
++    if (!seg || seg_len < 32) {
++        printf("J715 GPU: missing /arm-io/gfx-asc segment-ranges\n");
++        return -1;
++    }
++    memcpy(&bases[6], seg + 0, sizeof(u64));
++    u32 seg0_size = 0;
++    memcpy(&seg0_size, seg + 24, sizeof(u32));
++    sizes[6] = seg0_size;
++
++    for (u32 i = 0; i < 7; i++) {
++        u64 b = bases[i], s = sizes[i];
++        if (!b || !s || ((b | s) & (SZ_16K - 1)) || b + s < b || b + s > (1ULL << 42)) {
++            printf("J715 GPU: invalid carveout[%u] base=0x%lx size=0x%lx\n", i, b, s);
++            return -1;
++        }
++        if (b < guest_base + guest_size && guest_base < b + s) {
++            printf("J715 GPU: carveout[%u] overlaps guest RAM (0x%lx+0x%lx)\n", i, b, s);
++            return -1;
++        }
++        if (hv_map_hw(b, b, s) < 0) {
++            printf("J715 GPU: hv_map_hw failed for carveout[%u] 0x%lx+0x%lx\n", i, b, s);
++            return -1;
++        }
++        mapped++;
++    }
++    /* Power on GFX/SGX/GFX-ASC PMGR domains so EL1 reads to 0x300000000 / 0x302600000
++     * do not hit clock-gated synchronous external aborts. */
++    int p_sgx = pmgr_adt_power_enable("/arm-io/sgx");
++    int p_asc = pmgr_adt_power_enable("/arm-io/gfx-asc");
++    printf("J715 GPU: Stage-2 mapped %u iBoot G16G carveouts (text=0x%lx+0x%lx handoff=0x%lx pmgr=%d/%d)\n",
++           mapped, bases[6], sizes[6], bases[0], p_sgx, p_asc);
++    return 0;
++}
++
++static void j715_dcp_dart_map_stream(u64 dart_base, u32 sid, u64 guest_base, u64 guest_size,
++                                     u32 *l1_mapped, u32 *l2_mapped)
++{
++    u32 ttbr = read32(dart_base + 0x1400ULL + 4ULL * sid);
++    if (!(ttbr & 1U))
++        return;
++    u64 l1_pa = ((u64)((ttbr & 0x3ffffffcU) >> 2)) << 14;
++    if (l1_pa < 0x10000000000ULL || l1_pa + SZ_16K > (1ULL << 42))
++        return;
++    if (l1_pa >= guest_base + guest_size || l1_pa + SZ_16K <= guest_base) {
++        if (hv_map_hw(l1_pa, l1_pa, SZ_16K) == 0)
++            (*l1_mapped)++;
++    }
++    const u64 *l1 = (const u64 *)(uintptr_t)l1_pa;
++    for (u32 i = 0; i < (SZ_16K / sizeof(u64)); i++) {
++        u64 e = l1[i];
++        if (!(e & 1ULL))
++            continue;
++        u64 l2_pa = ((e >> 10) & 0x3fffffffULL) << 14;
++        if (l2_pa < 0x10000000000ULL || l2_pa + SZ_16K > (1ULL << 42))
++            continue;
++        if (l2_pa >= guest_base + guest_size || l2_pa + SZ_16K <= guest_base) {
++            if (hv_map_hw(l2_pa, l2_pa, SZ_16K) == 0)
++                (*l2_mapped)++;
++        }
++    }
++}
++
++static void j715_dcp_dart_carveouts_prepare(u64 guest_base, u64 guest_size)
++{
++    /* Map iBoot-inherited T8110 DART L1/L2 page tables for disp0 (SID 0, 16)
++     * and dcp (SID 23) so Direct DCP adoption in AppleAgxWddm can walk them
++     * without hitting Stage-2 translation faults (e.g. IPA 0x103fff1c000). */
++    u32 l1_mapped = 0, l2_mapped = 0;
++    j715_dcp_dart_map_stream(0x30a300000ULL, 0U, guest_base, guest_size, &l1_mapped, &l2_mapped);
++    j715_dcp_dart_map_stream(0x30a300000ULL, 16U, guest_base, guest_size, &l1_mapped, &l2_mapped);
++    j715_dcp_dart_map_stream(0x30a340000ULL, 23U, guest_base, guest_size, &l1_mapped, &l2_mapped);
++    printf("J715 DCP: Stage-2 mapped %u DART L1 + %u L2 tables\n", l1_mapped, l2_mapped);
++}
++
++static int j715_wifi_dart_prepare(u64 guest_top, u64 phys_top)
++{
++    /* Power on BCM4388 Wi-Fi/BT radio rail via SMC (/amfm function-reg_on -> gP13). */
++    smc_adt_function_set("/amfm", "function-reg_on", 1, 100);
++
++    if (pcie_init() < 0) {
++        snprintf(dxe_wifi_diag, sizeof(dxe_wifi_diag), "pcie_fail");
++        printf("J715 Wi-Fi: pcie_init() failed (non-fatal)\n");
++        return -1;
++    }
++
++    /* Bring up port 0 (pci-bridge0 / BCM4388): CLKREQ# (pin 0xa0), PERST# (pin 0xa3), LTSSM. */
++    u32 perst_pin = 0xa3, clkreq_pin = 0xa0;
++    int br = adt_path_offset(adt, "/arm-io/apcie/pci-bridge0");
++    if (br >= 0) {
++        u32 fp[4];
++        if (adt_getprop_copy(adt, br, "function-perst", fp, sizeof(fp)) == sizeof(fp))
++            perst_pin = fp[2];
++        if (adt_getprop_copy(adt, br, "function-clkreq", fp, sizeof(fp)) == sizeof(fp))
++            clkreq_pin = fp[2];
++    }
++    u64 clkreq_reg = DXE_WIFI_GPIO0_BASE + 4ULL * clkreq_pin;
++    u64 perst_reg = DXE_WIFI_GPIO0_BASE + 4ULL * perst_pin;
++    mask32(clkreq_reg, 0x26f, 0x220); /* Mux CLKREQ0# to PERIPH1 */
++    set32(DXE_WIFI_PORT0_BASE + 0x800, BIT(0) | BIT(8)); /* PORT_APPCLK_EN | CGDIS */
++    mask32(perst_reg, 0x27f, 0x202); /* Assert PERST# low */
++    udelay(1000);
++    set32(DXE_WIFI_PORT0_BASE + 0x810, BIT(0) | BIT(8)); /* PORT_REFCLK_EN | CGDIS */
++    udelay(1000);
++    set32(DXE_WIFI_PORT0_BASE + 0x82c, BIT(0)); /* T8122/T8132 PORT_RESET_DIS */
++    mask32(perst_reg, 0x27f, 0x203); /* Deassert PERST# high */
++    mdelay(110);
++    poll32(DXE_WIFI_PORT0_BASE + 0x804, BIT(0), BIT(0), 250000); /* PORT_STATUS_RUN */
++    write32(DXE_WIFI_PORT0_BASE + 0x080, BIT(0)); /* PORT_LTSSMCTL_START */
++    poll32(DXE_WIFI_PORT0_BASE + 0x208, BIT(0), BIT(0), 500000); /* PORT_LINKSTS_UP */
++
++    /* Map PCIe port 0 RIDs 01:00.0 (Wi-Fi) and 01:00.1 (BT) -> DART SID 1. */
++    write32(DXE_WIFI_PORT0_BASE + 0x3000, BIT(31) | (1U << 16) | 0x0100U);
++    write32(DXE_WIFI_PORT0_BASE + 0x3004, BIT(31) | (1U << 16) | 0x0101U);
++
++    /* Arm apcie port 0 hardware MSI doorbell for GICv2m (0xfffff040, SPIs 136..151). */
++    write32(DXE_WIFI_PORT0_BASE + 0x016c, 0xfffff040U); /* PORT_T602X_MSIADDR */
++    for (u32 i = 0; i < 16U; i++)
++        write32(DXE_WIFI_PORT0_BASE + 0x3800 + 4U * (136U + i), 0x80000000U | i);
++    write32(DXE_WIFI_PORT0_BASE + 0x0128, 0U);           /* PORT_MSIBASE */
++    write32(DXE_WIFI_PORT0_BASE + 0x0124, (5U << 4) | 1U); /* PORT_MSICFG: 32 vecs, EN */
++    {
++        int apcie_node = adt_path_offset(adt, "/arm-io/apcie");
++        u32 msi_vec_off = 0;
++        if (apcie_node >= 0 &&
++            ADT_GETPROP(adt, apcie_node, "msi-vector-offset", &msi_vec_off) >= 0 &&
++            msi_vec_off > 0) {
++            hv_aic_alias_t8132_msi(msi_vec_off);
++            printf("J715 Wi-Fi: GICv2m SPIs 136..151 -> AIC MSI %u..%u\n",
++                   msi_vec_off, msi_vec_off + 15U);
++        }
++    }
++
++    u8 *carve = (u8 *)(uintptr_t)DXE_WIFI_DART_PA;
++    memset(carve, 0, DXE_WIFI_DART_SIZE);
++    u64 *l1 = (u64 *)carve;
++    u64 *msi_l2 = (u64 *)(carve + 0x4000);
++    l1[127] = j715_dart_t8110_pte(DXE_WIFI_DART_PA + 0x4000ULL);
++    msi_l2[2047] = j715_dart_t8110_pte(0xffffc000ULL);
++
++    u32 l1_crc = j715_nwh2_crc32(carve, 0x4000);
++    u32 msi_crc = j715_nwh2_crc32(carve + 0x4000, 0x4000);
++
++    u8 *desc = carve + 0xc000;
++    j715_put_u32(desc + 0, 0x3248574eU); /* "NWH2" */
++    j715_put_u16(desc + 4, 2U);
++    j715_put_u16(desc + 6, 96U);
++    j715_put_u32(desc + 8, 1U); /* INSTALLED */
++    j715_put_u16(desc + 12, 1U); /* SID 1 */
++    j715_put_u16(desc + 14, 14U); /* 16 KiB pages */
++    j715_put_u64(desc + 16, DXE_WIFI_DART_PA);
++    j715_put_u64(desc + 24, DXE_WIFI_DART_SIZE);
++    j715_put_u64(desc + 32, guest_top);
++    j715_put_u64(desc + 40, phys_top);
++    j715_put_u64(desc + 48, DXE_WIFI_DART_BASE);
++    j715_put_u64(desc + 56, DXE_WIFI_DART_PA);
++    j715_put_u64(desc + 64, DXE_WIFI_DART_PA + 0x4000ULL);
++    j715_put_u64(desc + 72, DXE_WIFI_DART_PA + 0xc000ULL);
++    j715_put_u32(desc + 80, l1_crc);
++    j715_put_u32(desc + 84, msi_crc);
++    j715_put_u32(desc + 88, 0U);
++    j715_put_u32(desc + 92, 0U);
++    u32 desc_crc = j715_nwh2_crc32(desc, 96);
++    j715_put_u32(desc + 88, desc_crc);
++
++    dc_civac_range(carve, DXE_WIFI_DART_SIZE);
++    sysop("dsb sy");
++
++    /* Program dart-apcie0 (T8110 DART) SID 1 deny-all domain for AppleDart.sys adoption. */
++    u32 ttbr = (u32)(((DXE_WIFI_DART_PA >> 14) << 2) & 0x3ffffffcU) | 1U;
++    write32(DXE_WIFI_DART_BASE + 0x1004, 0U);
++    write32(DXE_WIFI_DART_BASE + 0x1404, 0U);
++    write32(DXE_WIFI_DART_BASE + 0x0c00, 0x2U); /* STREAM_ENABLE SID 1 */
++    sysop("dsb sy");
++    write32(DXE_WIFI_DART_BASE + 0x1404, ttbr);
++    write32(DXE_WIFI_DART_BASE + 0x1004, 1U); /* TCR_TRANSLATE_ENABLE */
++    sysop("dsb sy");
++    write32(DXE_WIFI_DART_BASE + 0x0080, 0x101U); /* TLB_FLUSH_SID1 */
++    for (int i = 0; i < 4096; i++) {
++        if (!(read32(DXE_WIFI_DART_BASE + 0x0080) & BIT(31)))
++            break;
++    }
++
++    if (hv_map_hw(DXE_WIFI_DART_PA, DXE_WIFI_DART_PA, DXE_WIFI_DART_SIZE) < 0) {
++        snprintf(dxe_wifi_diag, sizeof(dxe_wifi_diag), "s2_fail");
++        printf("J715 Wi-Fi: Stage-2 map of DART carveout failed\n");
++        return -1;
++    }
++    u32 rc_id = read32(0x1cb0000000ULL);
++    u32 lnk = read32(DXE_WIFI_PORT0_BASE + 0x208);
++    u32 ep_id = 0;
++    if (lnk & BIT(0)) {
++        /* Program Root Port 00:00.0 bus range + 32-bit non-prefetchable window
++         * [0x80000000..0x82FFFFFF] (CPU 0xB80000000..0xB82FFFFFF, inside PCI0 _CRS)
++         * and disable prefetchable window (base > limit) so pci.sys has zero
++         * conflicting [0x0..0xFFFFF] decode. */
++        write32(0x1cb0000018ULL, 0x00010100U); /* Pri=0 Sec=1 Sub=1 */
++        write32(0x1cb0000020ULL, 0x82f08000U); /* MemBase=0x80000000 MemLimit=0x82FFFFFF */
++        write32(0x1cb0000024ULL, 0x0000fff0U); /* Prefetch disabled */
++        write32(0x1cb0000028ULL, 0x00000000U);
++        write32(0x1cb000002cULL, 0x00000000U);
++        set16(0x1cb0000004ULL, 0x0006U);       /* Mem + BusMaster on RP */
++
++        ep_id = read32(0x1cb0100000ULL);       /* 01:00.0 VID/DID (443414e4) */
++        if ((ep_id & 0xffffU) == 0x14e4U) {
++            /* Match macOS J715 BAR assignment inside [0x80000000..0x82FFFFFF]. */
++            write32(0x1cb0100010ULL, 0x82000004U); /* Wi-Fi BAR0 (64 KiB) -> CPU 0xB82000000 */
++            write32(0x1cb0100014ULL, 0x00000000U);
++            write32(0x1cb0100018ULL, 0x81000004U); /* Wi-Fi BAR2 (16 MiB) -> CPU 0xB81000000 */
++            write32(0x1cb010001cULL, 0x00000000U);
++            write16(0x1cb0100004ULL, 0x0002U);     /* Mem enable, BusMaster OFF */
++        }
++        if ((read32(0x1cb0101000ULL) & 0xffffU) == 0x14e4U) {
++            write32(0x1cb0101010ULL, 0x82100004U); /* BT BAR0 */
++            write32(0x1cb0101014ULL, 0x00000000U);
++            write32(0x1cb0101018ULL, 0x80000004U); /* BT BAR2 */
++            write32(0x1cb010101cULL, 0x00000000U);
++            write16(0x1cb0101004ULL, 0x0000U);
++        }
++    }
++    u32 tcr_rb = read32(DXE_WIFI_DART_BASE + 0x1004);
++    snprintf(dxe_wifi_diag, sizeof(dxe_wifi_diag), "rc=%08x ep=%08x lnk=%x tcr=%x",
++             rc_id, ep_id, lnk, tcr_rb);
++    printf("J715 Wi-Fi: apcie + dart-apcie0 SID1 ready (%s)\n", dxe_wifi_diag);
++    return 0;
++}
++#endif
++
+ static void dxe_finish(const char *result, bool show_log) __attribute__((noreturn));
+ 
+ bool hv_j715_try_chainload_stage2(void)
+@@ -1004,6 +1314,7 @@ void hv_j715_mu_dxe_smoke_overlay(u64 cpu_mask, int exit_reason)
+ #ifndef J715_MU_DXE_SMOKE_HOST_TEST
+     if (dxe_win11_nvme_attached && rec->magic == DXE_RECORD_MAGIC && rec->ebs_signaled && s > 25) {
+         extern bool hv_fb_reserve_overlay;
++        wdt_disable();
+         __atomic_store_n(&hv_fb_reserve_overlay, false, __ATOMIC_RELAXED);
+         return;
+     }
+@@ -1043,11 +1354,11 @@ void hv_j715_mu_dxe_smoke_overlay(u64 cpu_mask, int exit_reason)
+         hv_windows_mtp_diag(&mtp_info);
+         char mline[200];
+         snprintf(mline, sizeof(mline),
+-                 "MTP rdy=%d rx=%u mask=0x%x s991=%d i1093=%lu | W11: %s",
+-                 (int)mtp_info.ready, mtp_info.rx_count, mtp_info.irq_mask,
++                 "MTP rdy=%d s991=%d i1093=%lu | W11: %s | WIFI: %s",
++                 (int)mtp_info.ready,
+                  (int)hv_vgic3_spi_enabled(991),
+                  (unsigned long)__atomic_load_n(&hv_j715_mtp_irq_count, __ATOMIC_RELAXED),
+-                 dxe_win11_diag);
++                 dxe_win11_diag, dxe_wifi_diag);
+         fb_overlay_text(0, mline);
+     }
+ }
+@@ -1523,12 +1834,17 @@ void hv_j715_mu_dxe_smoke_run(void)
+ 
+ #ifndef J715_MU_DXE_SMOKE_HOST_TEST
+     if (winpe) {
++        j715_wifi_dart_prepare(DXE_GUEST_BASE + dxe_guest_size, ram_start + ram_size);
++        (void)j715_gpu_carveouts_prepare(DXE_GUEST_BASE, dxe_guest_size);
++        j715_dcp_dart_carveouts_prepare(DXE_GUEST_BASE, dxe_guest_size);
++        (void)hv_audio_j715_prepare();
+         bool attached_nvme = false;
+         if (win11_found) {
+             if (hv_ahci_attach_j715_nvme(DXE_GUEST_BASE, dxe_guest_size, &win11_req) == 0) {
+                 attached_nvme = true;
+                 dxe_win11_nvme_attached = true;
+                 dxe_win11_diag = "NVME_OK";
++                wdt_disable();
+                 /* Publish 24-byte CarrierAhciHandshake (boot=0 -> AHCI Windows 11 first). */
+                 struct __attribute__((packed)) {
+                     u64 abar;
+diff --git a/src/hv/windows/hv_vgic.c b/src/hv/windows/hv_vgic.c
+index c4083e45..2e2111e1 100644
+--- a/src/hv/windows/hv_vgic.c
++++ b/src/hv/windows/hv_vgic.c
+@@ -2538,7 +2538,7 @@ void hv_vgicv3_init(void)
+     hv_map_hook(its_base, handle_vgic_its_access, 0x10000);
+ #endif
+ 
+-    if (chip_id == T6031 || chip_id == T6034 || chip_id == T8152 ||
++    if (chip_id == T6031 || chip_id == T6034 || chip_id == T8152 || chip_id == T8132 ||
+         (chip_id == T8103 && hv_windows_nested_el2_enabled())) {
+         printf("HV vGIC DEBUG: mapping GICv2m MSI frame at 0x%lx (SPIs %u..%u)\n",
+                V2M_BASE_T6031, V2M_SPI_BASE_T6031,

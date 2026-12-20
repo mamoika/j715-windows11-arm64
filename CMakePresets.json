@@ -1,0 +1,70 @@
+{
+  "version": 6,
+  "configurePresets": [
+    {
+      "name": "win-arm64-clang-cl",
+      "displayName": "Windows ARM64 Drivers (clang-cl + Ninja)",
+      "description": "Builds all J715 Windows 11 ARM64 kernel drivers using clang-cl and lld-link on Windows ARM64, Windows x64, macOS, or Linux.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/arm64-clang-cl",
+      "toolchainFile": "${sourceDir}/cmake/toolchains/windows-arm64-clang-cl.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "J715_BUILD_DRIVERS": "ON",
+        "J715_BUILD_HOST_TESTS": "OFF",
+        "J715_STATIC_T8132_NO_HVC": "ON",
+        "J715_T8132_AUDIO": "ON"
+      }
+    },
+    {
+      "name": "win-arm64-msvc",
+      "displayName": "Windows ARM64 Drivers (MSVC cl + Ninja)",
+      "description": "Builds all J715 Windows 11 ARM64 kernel drivers using Visual Studio MSVC (run inside VS ARM64 Developer PowerShell).",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/arm64-msvc",
+      "toolchainFile": "${sourceDir}/cmake/toolchains/windows-arm64-msvc.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "J715_BUILD_DRIVERS": "ON",
+        "J715_BUILD_HOST_TESTS": "OFF",
+        "J715_STATIC_T8132_NO_HVC": "ON",
+        "J715_T8132_AUDIO": "ON"
+      }
+    },
+    {
+      "name": "host-tests",
+      "displayName": "Portable Host Unit & Regression Tests",
+      "description": "Compiles and runs portable C unit tests and hardware-safety invariant checks without requiring WDK.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/host-tests",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "J715_BUILD_DRIVERS": "OFF",
+        "J715_BUILD_HOST_TESTS": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "win-arm64-clang-cl",
+      "configurePreset": "win-arm64-clang-cl"
+    },
+    {
+      "name": "win-arm64-msvc",
+      "configurePreset": "win-arm64-msvc"
+    },
+    {
+      "name": "host-tests",
+      "configurePreset": "host-tests"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "host-tests",
+      "configurePreset": "host-tests",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}

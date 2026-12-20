@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: MIT
+name: Host Unit & Regression Tests
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+jobs:
+  host-tests:
+    name: Host Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ windows-latest, ubuntu-latest, macos-latest ]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Ninja (Linux/macOS)
+        if: runner.os != 'Windows'
+        run: |
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            sudo apt-get update && sudo apt-get install -y ninja-build
+          else
+            brew install ninja
+          fi
+
+      - name: Configure & build host tests
+        run: |
+          cmake -S . -B build/host-tests -G Ninja -DJ715_BUILD_DRIVERS=OFF -DJ715_BUILD_HOST_TESTS=ON
+          cmake --build build/host-tests --parallel
+
+      - name: Run CTest regression suite
+        run: |
+          ctest --test-dir build/host-tests --output-on-failure

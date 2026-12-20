@@ -1,0 +1,77 @@
+{
+  "target": {
+    "product": "MacBook Air 15-inch (M4)",
+    "model_id": "Mac16,13",
+    "board": "J715",
+    "soc": "T8132",
+    "gpu": "Apple M4 G16G B1 (10-core, HAL200)"
+  },
+  "upstreams": {
+    "aura": {
+      "repository": "https://github.com/aurora-silicon/aura.git",
+      "base_commit": "ceb4f658",
+      "license": "GPL-2.0-only AND MIT",
+      "windows_native_build": false,
+      "windows_build_note": "EL2 bare-metal Mach-O hypervisor; builds via GNU Make + aarch64-elf-gcc/clang on macOS or Linux (WSL2 on Windows).",
+      "patches": [
+        "patches/aura/0001-j715-m4-hypervisor-base.patch",
+        "patches/aura/0002-j715-m4-audio-and-aic-wip.patch"
+      ],
+      "overlay": "patches/aura/overlay"
+    },
+    "mu": {
+      "repository": "https://github.com/aurora-silicon/mu.git",
+      "base_commit": "fb96823",
+      "license": "BSD-2-Clause-Patent (with conjunctive GPL-2.0 DXE drivers; see THIRD_PARTY_LICENSES.md)",
+      "windows_native_build": "partial",
+      "windows_build_note": "Project Mu / EDK2 supports Windows Stuart builds with VS/LLVM + IASL, though Apple Silicon J715 packaging scripts currently target POSIX/WSL2.",
+      "patches": [
+        "patches/mu/0001-j715-m4-uefi-acpi-complete.patch"
+      ]
+    },
+    "glass": {
+      "repository": "https://github.com/aurora-silicon/Glass.git",
+      "base_commit": "a1bc901f",
+      "license": "MIT (per-file SPDX headers including GPL-2.0-only OR MIT)",
+      "windows_native_build": true,
+      "patches": [
+        "patches/glass/0001-j715-glass-unified-delta.patch"
+      ]
+    },
+    "mesa": {
+      "repository": "https://github.com/aurora-silicon/mesa.git",
+      "base_commit": "cae93c244",
+      "license": "MIT",
+      "windows_native_build": true,
+      "windows_build_note": "Builds vulkan_asahi.dll (Borealis/Honeykrisp Vulkan 1.4.370) and AuroraD3D12.dll via Meson + Ninja + llvm-mingw or clang-cl.",
+      "patches": [
+        "patches/mesa/mesa-j715-honeykrisp-0.9.17.0.patch",
+        "patches/mesa/mesa-j715-honeykrisp-pr2876.patch"
+      ]
+    },
+    "dxvk": {
+      "repository": "https://github.com/doitsujin/dxvk.git",
+      "license": "Zlib",
+      "windows_native_build": true,
+      "port_recipe": "gpu/dxvk-port"
+    },
+    "vkd3d-proton": {
+      "repository": "https://github.com/HansKristian-Work/vkd3d-proton.git",
+      "license": "LGPL-2.1-or-later",
+      "windows_native_build": true,
+      "port_recipe": "gpu/vkd3d-port"
+    },
+    "vulkan-loader": {
+      "repository": "https://github.com/KhronosGroup/Vulkan-Loader.git",
+      "license": "Apache-2.0",
+      "windows_native_build": true,
+      "port_recipe": "gpu/vulkan-loader-port"
+    },
+    "speakerguardd": {
+      "repository": "https://github.com/aurora-silicon/speakerguardd.git",
+      "license": "MIT",
+      "windows_native_build": true,
+      "notes": "In-kernel SpeakerGuard v2 (AppleSpeakerSafetyCore.c + AppleMcaSgv2Core.c) is compiled directly into AppleAopAudio.sys; Rust reference crates build with cargo."
+    }
+  }
+}

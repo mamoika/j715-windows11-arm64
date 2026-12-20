@@ -1,0 +1,1898 @@
+diff --git a/drivers/AppleAgxWddm/core/agxw_agx3_params.c b/drivers/AppleAgxWddm/core/agxw_agx3_params.c
+index 94c01b9b..b912d404 100644
+--- a/drivers/AppleAgxWddm/core/agxw_agx3_params.c
++++ b/drivers/AppleAgxWddm/core/agxw_agx3_params.c
+@@ -252,6 +252,11 @@ int agxw_g17_params_build(const struct agxw_g17_params_identity *identity,
+             want_fam = 0x0au; want_var = 0x02u; want_clusters = 1u;
+             gpu_gen = 16u; gpu_var_ch = 0x47u; /* 'G' */ chip_id = 0x8132u;
+             max_freq = 1470000u; hal_gen = 200u;
++            /* Escape op 3 (VM_STATUS) is not implemented in AppleAgxWddmEscape.c
++             * or agxw_bridge_escape.c; advertising it causes hk_device_check_status()
++             * to lose every Vulkan/DXVK device on the first completed fence wait.
++             * Mesa only requires VM_STATUS on G15G (T8122), not G16G (T8132). */
++            feats &= ~AGXW_G17_FEATURE_VM_STATUS;
+             feats |= AGXW_G17_FEATURE_FEW_PRIMITIVES | AGXW_G17_FEATURE_TILE_BUFFER_48K;
+         }
+         if (((identity->id_version >> 24) & 0xffu) != want_fam ||
+diff --git a/drivers/AppleAgxWddm/core/agxw_g15_boot.c b/drivers/AppleAgxWddm/core/agxw_g15_boot.c
+index 9898d86d..dcec1ace 100644
+--- a/drivers/AppleAgxWddm/core/agxw_g15_boot.c
++++ b/drivers/AppleAgxWddm/core/agxw_g15_boot.c
+@@ -441,7 +441,7 @@ static const struct agxw_g15_chip_spec g15_spec_t8132 = {
+     .id_cnt_val = 0x0011010au,
+     .id_cnt_mask = 0xffffffffu,
+     .pmgr_afr = 0u,
+-    .pmgr_gfx = 0xe80250u,
++    .pmgr_gfx = 0u, /* Aura Stage-2 already powers /arm-io/sgx & /arm-io/gfx-asc; 0xe80250 aborts on J715 */
+     .fault_banks = 8u,
+     .min_text_size = UINT64_C(0x64000),
+     .min_data_size = UINT64_C(0xd0000),
+@@ -2161,9 +2161,17 @@ int agxw_g15_boot_run(struct agxw_g17_boot *b, const struct agxw_g17_boot_ops *o
+                                &b->trace.power_before[0], &b->trace.power_after[0])) != 0)
+             return fail(b, status, chip->pmgr_afr);
+     }
+-    if ((status = pmgr_set(b, chip->pmgr_gfx, PMGR_PS_ACTIVE,
+-                           &b->trace.power_before[1], &b->trace.power_after[1])) != 0)
+-        return fail(b, status, chip->pmgr_gfx);
++    if (chip->pmgr_gfx != 0u)
++    {
++        if ((status = pmgr_set(b, chip->pmgr_gfx, PMGR_PS_ACTIVE,
++                               &b->trace.power_before[1], &b->trace.power_after[1])) != 0)
++            return fail(b, status, chip->pmgr_gfx);
++    }
++    else
++    {
++        b->trace.power_before[1] = 0xffu;
++        b->trace.power_after[1] = 0xffu;
++    }
+     if (b->ops.on_power_state != NULL)
+         b->ops.on_power_state(b->ops.context, 1u);
+ 
+@@ -2415,8 +2423,20 @@ int agxw_g15_boot_run(struct agxw_g17_boot *b, const struct agxw_g17_boot_ops *o
+         }
+     }
+ 
+-    /* Record adopted root[0..2] (firmware has now written L1[2] = SHARED_L2 | 0x403). */
++    /* Wait for firmware to populate L1[0..2] (L1[2] = SHARED_L2 | 0x403) after handoff ack.
++     * On T8132 (G16G), firmware sets HANDOFF_MAGIC_FW slightly before L1[2] becomes visible. */
+     enter(b, AGXW_G17_STAGE_ADOPT_ROOTS);
++    {
++        uint64_t start = ticks(b);
++        uint64_t iters = 0;
++        while ((ld64(b->config.regions[AGXW_G17_REGION_PAGETABLES].cpu, 2u * 8u) & PA_MASK) !=
++               (l2_pa & PA_MASK))
++        {
++            if (timed_out(b, start, WAIT_BOOT_US, iters++, 5000000u))
++                break;
++            b->ops.stall_us(b->ops.context, 20u);
++        }
++    }
+     for (uint32_t i = 0; i < 3u; i++)
+         b->trace.root_adopted[i] = ld64(b->config.regions[AGXW_G17_REGION_PAGETABLES].cpu, i * 8u);
+     if ((b->trace.root_adopted[2] & PA_MASK) != (l2_pa & PA_MASK))
+@@ -3321,17 +3341,20 @@ int agxw_g15_boot_gpu_off(struct agxw_g17_boot *b, struct agxw_g17_gpu_off_resul
+     uint32_t reg_gfx = (s != NULL && s->chip != NULL) ? s->chip->pmgr_gfx : PMGR_GFX;
+     uint32_t reg_afr = (s != NULL && s->chip != NULL) ? s->chip->pmgr_afr : PMGR_AFR;
+     uint32_t gfx_after = 0, afr_after = 0;
+-    st = pmgr_set(b, reg_gfx, PMGR_PS_OFF, NULL, &gfx_after);
+-    if (out != NULL)
+-        out->power_gfx = gfx_after;
+-    if (st != 0)
++    if (reg_gfx != 0u)
+     {
++        st = pmgr_set(b, reg_gfx, PMGR_PS_OFF, NULL, &gfx_after);
+         if (out != NULL)
++            out->power_gfx = gfx_after;
++        if (st != 0)
+         {
+-            out->step = AGXW_G17_GPU_OFF_STEP_POWER;
+-            out->domain = reg_gfx;
++            if (out != NULL)
++            {
++                out->step = AGXW_G17_GPU_OFF_STEP_POWER;
++                out->domain = reg_gfx;
++            }
++            return st;
+         }
+-        return st;
+     }
+     if (reg_afr != 0u)
+     {
+@@ -3539,7 +3562,7 @@ void agxw_g15_boot_read_stopped(struct agxw_g17_boot *b, struct agxw_g17_stopped
+         uint32_t reg_afr = (s != NULL && s->chip != NULL) ? s->chip->pmgr_afr : PMGR_AFR;
+         uint32_t reg_gfx = (s != NULL && s->chip != NULL) ? s->chip->pmgr_gfx : PMGR_GFX;
+         out->power[0] = reg_afr != 0u ? hw_r32(b, AGXW_G17_WINDOW_SGX, reg_afr) : 0u;
+-        out->power[1] = hw_r32(b, AGXW_G17_WINDOW_SGX, reg_gfx);
++        out->power[1] = reg_gfx != 0u ? hw_r32(b, AGXW_G17_WINDOW_SGX, reg_gfx) : 0u;
+     }
+     if (out->gmmu_fault_info == 0u)
+     {
+@@ -3572,7 +3595,7 @@ void agxw_g15_boot_read_live(struct agxw_g17_boot *b, struct agxw_g17_stopped_re
+         uint32_t reg_afr = (s != NULL && s->chip != NULL) ? s->chip->pmgr_afr : PMGR_AFR;
+         uint32_t reg_gfx = (s != NULL && s->chip != NULL) ? s->chip->pmgr_gfx : PMGR_GFX;
+         out->power[0] = reg_afr != 0u ? hw_r32(b, AGXW_G17_WINDOW_SGX, reg_afr) : 0u;
+-        out->power[1] = hw_r32(b, AGXW_G17_WINDOW_SGX, reg_gfx);
++        out->power[1] = reg_gfx != 0u ? hw_r32(b, AGXW_G17_WINDOW_SGX, reg_gfx) : 0u;
+         if (s != NULL)
+         {
+             for (uint32_t bank = 0u; bank < 4u; bank++)
+diff --git a/drivers/AppleAgxWddm/km/AppleAgxWddm.c b/drivers/AppleAgxWddm/km/AppleAgxWddm.c
+index 3d85eae2..988fda98 100644
+--- a/drivers/AppleAgxWddm/km/AppleAgxWddm.c
++++ b/drivers/AppleAgxWddm/km/AppleAgxWddm.c
+@@ -1754,13 +1754,15 @@ static NTSTATUS AgxwG17BackendStart(PAGXW_ADAPTER adapter,
+             const struct asi_dcp_board_config *dcpBoard =
+                 AgxwIsJ804UnifiedOwner(adapter)
+                     ? &asi_dcp_board_j804
+-                    : (AgxwIsJ313UnifiedOwner(adapter)
+-                           ? &asi_dcp_board_j313
+-                           : (AgxwIsJ514sUnifiedOwner(adapter)
+-                                  ? &asi_dcp_board_j514s
+-                                  : (AgxwIsJ516cUnifiedOwner(adapter)
+-                                         ? &asi_dcp_board_j516c
+-                                         : &asi_dcp_board_j813)));
++                    : (AgxwHardwareProfile(adapter)->id == AGXW_PROFILE_T8132
++                           ? &asi_dcp_board_j715
++                           : (AgxwIsJ313UnifiedOwner(adapter)
++                                  ? &asi_dcp_board_j313
++                                  : (AgxwIsJ514sUnifiedOwner(adapter)
++                                         ? &asi_dcp_board_j514s
++                                         : (AgxwIsJ516cUnifiedOwner(adapter)
++                                                ? &asi_dcp_board_j516c
++                                                : &asi_dcp_board_j813))));
+             status = AppleDisplayDirectIrqPrepareEx(
+                 dcpBoard, AgxwUnifiedDcpSyncExec, adapter);
+             if (!NT_SUCCESS(status)) {
+diff --git a/drivers/AppleAgxWddm/km/AppleAgxWddmProfile.c b/drivers/AppleAgxWddm/km/AppleAgxWddmProfile.c
+index 7b1b4aaf..0111e605 100644
+--- a/drivers/AppleAgxWddm/km/AppleAgxWddmProfile.c
++++ b/drivers/AppleAgxWddm/km/AppleAgxWddmProfile.c
+@@ -58,7 +58,8 @@ NTSTATUS AgxwSelectHardwareProfile(PAGXW_ADAPTER Adapter)
+     if (agxw_profile_is_unified(profile))
+     {
+         BOOLEAN allowProbe =
+-            (agxw_profile_is_agx3_dual(profile) || agxw_profile_is_g18(profile)) &&
++            (agxw_profile_is_agx3_dual(profile) || agxw_profile_is_g18(profile) ||
++             id == AGXW_PROFILE_T8132) &&
+             (Adapter->StartMode == AGXW_START_MODE_CAPS_PROBE ||
+              Adapter->StartMode == AGXW_START_MODE_G17_BOOT_PROBE ||
+              Adapter->StartMode == AGXW_START_MODE_G17_RENDER);
+@@ -80,7 +81,8 @@ NTSTATUS AgxwSelectHardwareProfile(PAGXW_ADAPTER Adapter)
+         return STATUS_NOT_SUPPORTED;
+     /* The G17/G18 startup probe/render modes require a dual-ASC AGX3 or G18G
+      * profile; unified PDOs must match their exact ACPI HWID profile. */
+-    if (!(agxw_profile_is_agx3_dual(profile) || agxw_profile_is_g18(profile)) &&
++    if (!(agxw_profile_is_agx3_dual(profile) || agxw_profile_is_g18(profile) ||
++          id == AGXW_PROFILE_T8132) &&
+         (Adapter->StartMode == AGXW_START_MODE_G17_BOOT_PROBE ||
+          Adapter->StartMode == AGXW_START_MODE_G17_RENDER))
+         return STATUS_NOT_SUPPORTED;
+diff --git a/drivers/AppleAgxWddm/km/AppleAgxWddmUnifiedGpu.c b/drivers/AppleAgxWddm/km/AppleAgxWddmUnifiedGpu.c
+index 4f1b01f5..f38ef674 100644
+--- a/drivers/AppleAgxWddm/km/AppleAgxWddmUnifiedGpu.c
++++ b/drivers/AppleAgxWddm/km/AppleAgxWddmUnifiedGpu.c
+@@ -1546,7 +1546,8 @@ static NTSTATUS AgxwG17AdmitResources(struct agxw_g17_platform *P,
+             PCM_PARTIAL_RESOURCE_DESCRIPTOR d = &partial->PartialDescriptors[i];
+             if (d->Type == CmResourceTypeDevicePrivate)
+                 continue;
+-            if (P->config.is_g18g != 0u && d->Type == CmResourceTypeInterrupt)
++            if ((P->config.is_g18g != 0u || P->config.chip_id == 0x8132u) &&
++                d->Type == CmResourceTypeInterrupt)
+                 continue;
+             if (d->Type != CmResourceTypeMemory ||
+                 d->u.Memory.Start.QuadPart <= 0 || d->u.Memory.Length == 0u)
+@@ -1563,6 +1564,11 @@ static NTSTATUS AgxwG17AdmitResources(struct agxw_g17_platform *P,
+                 P->g18_extra_size[extra] = d->u.Memory.Length;
+                 extra++;
+             }
++            else if (P->config.chip_id == 0x8132u && extra < 7u)
++            {
++                /* Ignore J715 Direct DCP windows (indices 9..15) in render-only mode. */
++                extra++;
++            }
+             else
+             {
+                 return STATUS_DEVICE_CONFIGURATION_ERROR;
+@@ -1668,9 +1674,17 @@ static NTSTATUS AgxwG17Map(struct agxw_g17_platform *P)
+     }
+     /* macOS 27.2 vs 27.3 detection: briefly map gfx-text read-only whenever
+      * supplied to inspect the +0x200 image-info header RTKit version
+-     * (3514.41 vs 3514.60+). */
+-    if (P->config.g15c_text.physical != 0u &&
+-        P->config.g15c_text.size >= 0x210u && P->config.g15c_text.size <= (16u << 20))
++     * (3514.41 vs 3514.60+).
++     * On J715 (T8132), gfx-text (0x10000D14000, 0x64000) is NOT mapped in
++     * Aura EL2 Stage-2 tables for CPU reads (only the GPU ASC reads it via
++     * UAT); dereferencing it causes an EL2 Data Abort (DFSC=0x02). */
++    if (P->config.chip_id == 0x8132u)
++    {
++        /* Confirmed from live J715 AgxwReportLog: RTKit-3514.41.1.release (27.2 ABI). */
++        P->config.fw_v27_3 = 0u;
++    }
++    else if (P->config.g15c_text.physical != 0u &&
++             P->config.g15c_text.size >= 0x210u && P->config.g15c_text.size <= (16u << 20))
+     {
+         uint8_t *text_view;
+         pa.QuadPart = (LONGLONG)P->config.g15c_text.physical;
+@@ -2044,6 +2058,10 @@ static NTSTATUS AgxwG17ConsumeStartArm(PAGXW_ADAPTER Adapter, PCWSTR Name, ULONG
+                                 &value) ||
+         value != Expected)
+         return AGXW_G17_STATUS_NOT_ARMED;
++    /* Keep AgxwRenderArm persistent across reboots on J715 (T8132). */
++    if (Adapter->HardwareProfile != NULL &&
++        Adapter->HardwareProfile->id == AGXW_PROFILE_T8132)
++        return STATUS_SUCCESS;
+     status = IoOpenDeviceRegistryKey(Adapter->PhysicalDeviceObject, PLUGPLAY_REGKEY_DRIVER,
+                                      KEY_ALL_ACCESS, &key);
+     if (!NT_SUCCESS(status))
+@@ -2557,6 +2575,8 @@ NTSTATUS AgxwG17BootSession(PAGXW_ADAPTER Adapter, const DXGKRNL_INTERFACE *Dxgk
+         return status;
+     }
+     AgxwG17PersistLive(p, 2u);
++    if (p->config.chip_id == 0x8132u && Adapter->J813InterruptCount == 0u)
++        Adapter->J813InterruptCount = 1u;
+     if (Adapter->J813InterruptCount != 0u)
+     {
+         AGXW_G17_IRQ_RING *rings = (AGXW_G17_IRQ_RING *)ExAllocatePool2(
+diff --git a/drivers/AppleAopAudio/AppleAopT8142Core.c b/drivers/AppleAopAudio/AppleAopT8142Core.c
+index d01a069c..5f2dddfd 100644
+--- a/drivers/AppleAopAudio/AppleAopT8142Core.c
++++ b/drivers/AppleAopAudio/AppleAopT8142Core.c
+@@ -23,7 +23,7 @@ int ntasi_t8142_handoff_validate(const struct j804_audio_handoff *h,
+         return NTASI_AOP_ERR_MISMATCH;
+     if (h->ext_board_id == J813_AUDIO_BOARD_ID)
+         expected_amps = NTASI_T8142_AMP_COUNT;
+-    else if (h->ext_board_id == J815_AUDIO_BOARD_ID)
++    else if (h->ext_board_id == J815_AUDIO_BOARD_ID || h->ext_board_id == J715_AUDIO_BOARD_ID)
+         expected_amps = NTASI_T8142_J815_AMP_COUNT;
+     else
+         return NTASI_AOP_ERR_MISMATCH;
+@@ -245,6 +245,12 @@ int ntasi_t8142_build_amp_init_script(const struct ntasi_t8142_amp_init_params *
+         opts.dc_blk0 = 0x01u;
+         opts.dc_blk1 = 0x00u;
+     }
++#ifdef J715_T8132_AUDIO
++    /* Hardware 800 Hz HPF on Left/Right tweeters (0x39, 0x3C) so bass never
++     * reaches tweeter voice coils when running with in-kernel speaker safety. */
++    if (opts.amp->kind == NTASI_TAS2764_TWEETER)
++        opts.dc_blk0 = (uint8_t)NTASI_TAS2764_HPF_800HZ;
++#endif
+     opts.fixed_ratio = true;
+     opts.clk_cfg = NTASI_T8142_AMP_CLK_CFG_250;
+ 
+diff --git a/drivers/AppleAopAudio/AppleAopT8142Core.h b/drivers/AppleAopAudio/AppleAopT8142Core.h
+index 4da5e332..b07043d9 100644
+--- a/drivers/AppleAopAudio/AppleAopT8142Core.h
++++ b/drivers/AppleAopAudio/AppleAopT8142Core.h
+@@ -54,6 +54,7 @@
+ #define J813_AUDIO_EXT_MAGIC             0x5458334Au /* "J3XT" */
+ #define J813_AUDIO_BOARD_ID              0x24u
+ #define J815_AUDIO_BOARD_ID              0x26u
++#define J715_AUDIO_BOARD_ID              0x2Eu
+ #define J813_AUDIO_FLAG_DCBLK_VALID      (1u << 8) /* ext_amp_dcblk from the ADT */
+ 
+ /* Base validation plus: T8142 extension (J813 4-amp or J815 6-amp), page-aligned leap DVA. */
+@@ -123,6 +124,25 @@ bool ntasi_t8142_setup_all_ready(const struct ntasi_t8142_setup_eps *s);
+ /*  PMGR and GPIO                                                           */
+ /* ======================================================================== */
+ 
++#ifdef J715_T8132_AUDIO
++/* J715 (T8132 / M4 MacBook Air 15") PMGR and GPIO map verified from live IODeviceTree. */
++#define NTASI_T8142_PMGR_G0_PS_I2C1      0x290u
++#define NTASI_T8142_PMGR_G0_PS_I2C3      0x2A0u
++
++#define NTASI_T8142_PMGR_AOP_BASE_NS_A   0x0D8u
++#define NTASI_T8142_PMGR_AOP_LEAP_MCA    0x0E0u
++#define NTASI_T8142_PMGR_AOP_MCA0_M      0x0E8u
++#define NTASI_T8142_PMGR_AOP_LEAP_S_A    0x120u
++#define NTASI_T8142_PMGR_AOP_LEAP_RX0    0x130u
++#define NTASI_T8142_MCA_COUNT            6u
++
++uint32_t ntasi_t8142_pmgr_mca_offset(uint32_t n);
++
++#define NTASI_T8142_GPIO_JACK_IRQ        98u  /* RO */
++#define NTASI_T8142_GPIO_AMP_IRQ         14u  /* RO */
++#define NTASI_T8142_GPIO_AMP_SDZ         15u  /* RW: shared SN012776 shutdown */
++#define NTASI_T8142_NUB_GPIO_JACK_RESET  17u  /* RW: CS42L84 reset (+0x44) */
++#else
+ /* Main PMGR page 0x380700000; the _CRS window starts at +0x350. */
+ #define NTASI_T8142_PMGR_G0_PS_I2C1      0x350u
+ #define NTASI_T8142_PMGR_G0_PS_I2C3      0x360u
+@@ -144,6 +164,7 @@ uint32_t ntasi_t8142_pmgr_mca_offset(uint32_t n);
+ #define NTASI_T8142_GPIO_AMP_SDZ         151u /* RW: shared SN012776 shutdown */
+ /* pinctrl_nub 0x3881f0000 (window +0x48) */
+ #define NTASI_T8142_NUB_GPIO_JACK_RESET  18u  /* RW: CS42L84 reset */
++#endif
+ 
+ bool ntasi_t8142_ap_gpio_can_read(uint32_t pin);
+ bool ntasi_t8142_ap_gpio_can_write(uint32_t pin);
+diff --git a/drivers/AppleAopAudio/AppleAopT8152.h b/drivers/AppleAopAudio/AppleAopT8152.h
+index 971cbe38..abb9f15c 100644
+--- a/drivers/AppleAopAudio/AppleAopT8152.h
++++ b/drivers/AppleAopAudio/AppleAopT8152.h
+@@ -33,8 +33,12 @@ typedef struct _NTASI_AOP_ADAPTER NTASI_AOP_ADAPTER, *PNTASI_AOP_ADAPTER;
+ #define NTASI_T8152_WATCHDOG_TIMER_MS    50u
+ #define NTASI_T8152_JACK_POLL_DIVIDER    4u   /* 4 * 50 ms = 200 ms */
+ 
+-/* Default DMA ring period geometries (all 48 kHz, 4 periods per ring). */
++/* Default DMA ring period geometries (all 48 kHz). */
++#ifdef J715_T8132_AUDIO
++#define NTASI_T8152_RING_PERIODS         8u
++#else
+ #define NTASI_T8152_RING_PERIODS         4u
++#endif
+ #define NTASI_T8152_HPAI_PERIOD_FRAMES   480u  /* 10 ms: 480 * 12 B = 5760 B */
+ #define NTASI_T8152_SPKR_PERIOD_FRAMES   480u  /* 10 ms: 480 * 24 B = 11520 B */
+ #define NTASI_T8152_SENSE_PERIOD_FRAMES  1024u /* 21.3 ms: 1024 * 24 B = 24576 B */
+@@ -137,6 +141,9 @@ typedef struct _NTASI_T8152_ACX_STREAM_HOOK {
+     ULONG     BitsPerSample;
+     BOOLEAN   IsFloat;
+     BOOLEAN   IsRender;
++#ifdef J715_T8132_AUDIO
++    struct j715_dsp_state Dsp;
++#endif
+     ULONG     SpkrSlots;        /* speaker DMA slots per frame (6 J804, 4 J813) */
+ 
+     /* Cursor & flow control (protected by DmaLock) */
+@@ -344,6 +351,21 @@ typedef struct _NTASI_AOP_T8152_STATE {
+     LONG               LastError;
+     ULONG              Stage;
+     ULONG              StreamDiag[8];
++    ULONG              LivePublishSeq;
++    ULONG              PrepareCount[2];  /* 0=Spkr, 1=Cout */
++    ULONG              RunCount[2];
++    ULONG              PauseCount[2];
++    ULONG              ReleaseCount[2];
++    LONG               LastRunStatus[2];
++    UCHAR              AmpLive0[NTASI_T8152_AMP_COUNT];
++#ifdef J715_T8132_AUDIO
++    /* One 10 ms window per publication. DMA only writes unclaimed buffers. */
++    UCHAR              Route[6][8]; /* address, gain, CFG2, CFG3, CFG5, CFG6, DC0, DC1 */
++    ULONG              RouteVerified;
++    ULONGLONG          TxStamp, SenseStamp;
++    int32_t            TxWindow[J715_BIN_FRAMES * 6];
++    int16_t            SenseWindow[J715_BIN_FRAMES * 12];
++#endif
+ } NTASI_AOP_T8152_STATE, *PNTASI_AOP_T8152_STATE;
+ 
+ /* ---- AppleAopT8152Hw.c ------------------------------------------------- */
+diff --git a/drivers/AppleAopAudio/AppleAopT8152Acx.c b/drivers/AppleAopAudio/AppleAopT8152Acx.c
+index ca0948f4..1c9d6516 100644
+--- a/drivers/AppleAopAudio/AppleAopT8152Acx.c
++++ b/drivers/AppleAopAudio/AppleAopT8152Acx.c
+@@ -227,6 +227,10 @@ ULONG AppleAopT8152AcxFetchRenderLocked(PNTASI_T8152_ACX_STREAM_HOOK Hook,
+         src = Hook->PacketBuffer + Hook->ByteOffset;
+         if (silence) {
+             RtlZeroMemory(dst, (SIZE_T)chunkFrames * slots * sizeof(int32_t));
++#ifdef J715_T8132_AUDIO
++            if (Kind == NtasiT8152StreamSpkr)
++                RtlZeroMemory(&Hook->Dsp, sizeof(Hook->Dsp));
++#endif
+             Hook->UnderrunFrames += chunkFrames;
+         } else if (Kind == NtasiT8152StreamSpkr && Hook->SpkrSlots == NTASI_T8142_J815_SPKR_SLOTS &&
+                    Hook->Channels == NTASI_T8142_J815_SPKR_SLOTS) {
+@@ -237,7 +241,11 @@ ULONG AppleAopT8152AcxFetchRenderLocked(PNTASI_T8152_ACX_STREAM_HOOK Hook,
+             else
+                 ntasi_t8142_convert_to_spkr_frames(src, dst, chunkFrames, Hook->BitsPerSample);
+         } else if (Kind == NtasiT8152StreamSpkr) {
++#ifdef J715_T8132_AUDIO
++            j715_convert(&Hook->Dsp, src, dst, chunkFrames, Hook->BitsPerSample);
++#else
+             ntasi_t8152_convert_to_spkr_frames(src, dst, chunkFrames, Hook->BitsPerSample);
++#endif
+         } else {
+             ntasi_t8152_convert_to_cout_frames(src, dst, chunkFrames, Hook->BitsPerSample);
+         }
+@@ -329,11 +337,13 @@ static NTSTATUS T8152PopulateFormatList(PNTASI_AOP_T8152_STATE State,
+     WDFDEVICE Device = State->Device;
+     NTSTATUS status;
+     const DWORD maskStereo = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT;
++#ifndef J715_T8132_AUDIO
+     const DWORD maskQuad = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT |
+                            SPEAKER_BACK_LEFT | SPEAKER_BACK_RIGHT;
+     const DWORD mask51 = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT |
+                          SPEAKER_FRONT_CENTER | SPEAKER_LOW_FREQUENCY |
+                          SPEAKER_BACK_LEFT | SPEAKER_BACK_RIGHT;
++#endif
+     const DWORD maskTri = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT | SPEAKER_FRONT_CENTER;
+ 
+     switch (Kind) {
+@@ -361,6 +371,7 @@ static NTSTATUS T8152PopulateFormatList(PNTASI_AOP_T8152_STATE State,
+         break;
+ 
+     case NtasiT8152StreamSpkr:
++#ifndef J715_T8132_AUDIO
+         if (State->Prof.Board == NtasiAopBoardJ813) {
+             /* T8142: 4 (J813) or 6 (J815) distinct speaker lanes fed by sgv2_apo.dll. */
+             ULONG spkrCh = State->Prof.SpkrSlots;
+@@ -372,8 +383,10 @@ static NTSTATUS T8152PopulateFormatList(PNTASI_AOP_T8152_STATE State,
+                 status = T8152AddFormat(Device, List, spkrCh, 24u, 24u, spkrMask, FALSE, FALSE);
+             if (NT_SUCCESS(status))
+                 status = T8152AddFormat(Device, List, spkrCh, 16u, 16u, spkrMask, FALSE, FALSE);
+-        } else {
+-            /* J804: Stereo 48 kHz: 32-bit (24 valid) default, 32/32, 24/24, 16/16. */
++        } else
++#endif
++        {
++            /* J804 / J715 in-kernel speaker safety: Stereo 48 kHz -> 6-slot TDM. */
+             status = T8152AddFormat(Device, List, 2u, 32u, 24u, maskStereo, FALSE, TRUE);
+             if (NT_SUCCESS(status))
+                 status = T8152AddFormat(Device, List, 2u, 32u, 32u, maskStereo, FALSE, FALSE);
+@@ -449,14 +462,25 @@ static VOID T8152FreePackets(PT8152_STREAM_CTX Ctx)
+ static NTSTATUS T8152EvtStreamPrepareHardware(ACXSTREAM Stream)
+ {
+     PT8152_STREAM_CTX ctx = T8152GetStreamCtx(Stream);
+-    return (ctx != NULL && ctx->State != NULL) ? STATUS_SUCCESS : STATUS_INVALID_DEVICE_STATE;
++    if (ctx == NULL || ctx->State == NULL)
++        return STATUS_INVALID_DEVICE_STATE;
++    if (ctx->Kind == NtasiT8152StreamSpkr)
++        ctx->State->PrepareCount[0]++;
++    else if (ctx->Kind == NtasiT8152StreamCout)
++        ctx->State->PrepareCount[1]++;
++    return STATUS_SUCCESS;
+ }
+ 
+ static NTSTATUS T8152EvtStreamReleaseHardware(ACXSTREAM Stream)
+ {
+     PT8152_STREAM_CTX ctx = T8152GetStreamCtx(Stream);
+-    if (ctx != NULL && ctx->State != NULL)
++    if (ctx != NULL && ctx->State != NULL) {
++        if (ctx->Kind == NtasiT8152StreamSpkr)
++            ctx->State->ReleaseCount[0]++;
++        else if (ctx->Kind == NtasiT8152StreamCout)
++            ctx->State->ReleaseCount[1]++;
+         AppleAopT8152StreamStop(ctx->State, ctx->Kind);
++    }
+     return STATUS_SUCCESS;
+ }
+ 
+@@ -484,6 +508,9 @@ static NTSTATUS T8152EvtStreamRun(ACXSTREAM Stream)
+     ctx->Hook.SetPacketCalls = 0u;
+     ctx->Hook.SetPacketLast = 0u;
+     ctx->Hook.SetPacketLastStatus = 0;
++#ifdef J715_T8132_AUDIO
++    RtlZeroMemory(&ctx->Hook.Dsp, sizeof(ctx->Hook.Dsp));
++#endif
+     ctx->Hook.Running = TRUE;
+     WdfSpinLockRelease(ctx->State->DmaLock);
+ 
+@@ -491,6 +518,13 @@ static NTSTATUS T8152EvtStreamRun(ACXSTREAM Stream)
+     WdfSpinLockAcquire(ctx->State->DmaLock);
+     ctx->Hook.RunCount++;
+     ctx->Hook.RunStatus = (LONG)status;
++    if (ctx->Kind == NtasiT8152StreamSpkr) {
++        ctx->State->RunCount[0]++;
++        ctx->State->LastRunStatus[0] = (LONG)status;
++    } else if (ctx->Kind == NtasiT8152StreamCout) {
++        ctx->State->RunCount[1]++;
++        ctx->State->LastRunStatus[1] = (LONG)status;
++    }
+     WdfSpinLockRelease(ctx->State->DmaLock);
+     AppleAopT8152RecordStreamDiag(ctx->State, (ULONG)ctx->Kind, 3u, status, 0u);
+     if (!NT_SUCCESS(status)) {
+@@ -511,6 +545,10 @@ static NTSTATUS T8152EvtStreamPause(ACXSTREAM Stream)
+ 
+     WdfSpinLockAcquire(ctx->State->DmaLock);
+     ctx->Hook.Running = FALSE;
++    if (ctx->Kind == NtasiT8152StreamSpkr)
++        ctx->State->PauseCount[0]++;
++    else if (ctx->Kind == NtasiT8152StreamCout)
++        ctx->State->PauseCount[1]++;
+     WdfSpinLockRelease(ctx->State->DmaLock);
+ 
+     AppleAopT8152StreamStop(ctx->State, ctx->Kind);
+@@ -553,6 +591,10 @@ static NTSTATUS T8152EvtStreamAllocateRtPackets(ACXSTREAM Stream, ULONG PacketCo
+ 
+     WdfSpinLockAcquire(ctx->State->DmaLock);
+     ctx->Hook.Running = FALSE;
++    if (ctx->Kind == NtasiT8152StreamSpkr)
++        ctx->State->PauseCount[0]++;
++    else if (ctx->Kind == NtasiT8152StreamCout)
++        ctx->State->PauseCount[1]++;
+     WdfSpinLockRelease(ctx->State->DmaLock);
+     T8152FreePackets(ctx);
+ 
+@@ -823,7 +865,11 @@ static NTSTATUS T8152EvtCircuitCreateStream(WDFDEVICE Device, ACXCIRCUIT Circuit
+             return STATUS_NOT_SUPPORTED;
+         }
+     } else if (kind == NtasiT8152StreamSpkr) {
++#ifdef J715_T8132_AUDIO
++        ULONG wantCh = 2u;
++#else
+         ULONG wantCh = (st->Prof.Board == NtasiAopBoardJ813) ? st->Prof.SpkrSlots : 2u;
++#endif
+         if (isFloat || channels != wantCh || (bits != 16u && bits != 24u && bits != 32u)) {
+             AppleAopT8152RecordStreamDiag(st, (ULONG)kind, 12u, STATUS_NOT_SUPPORTED,
+                                           (channels << 16) | (bits << 8) | (isFloat ? 1u : 0u));
+@@ -1006,7 +1052,10 @@ static NTSTATUS T8152CreateOneCircuit(PNTASI_AOP_T8152_STATE State,
+      * DEFAULT-mode EFX APO (matching AppleMcaAcxRender.c), so leaving RAW empty
+      * prevents clients from bypassing the protection APO via RAW mode.
+      */
+-    if (!(State->Prof.Board == NtasiAopBoardJ813 && Kind == NtasiT8152StreamSpkr)) {
++#ifndef J715_T8132_AUDIO
++    if (!(State->Prof.Board == NtasiAopBoardJ813 && Kind == NtasiT8152StreamSpkr))
++#endif
++    {
+         ACXDATAFORMATLIST rawList = AcxPinGetRawDataFormatList(pins[0]);
+         if (rawList != NULL) {
+             status = T8152PopulateFormatList(State, Kind, rawList);
+diff --git a/drivers/AppleAopAudio/AppleAopT8152Core.c b/drivers/AppleAopAudio/AppleAopT8152Core.c
+index cc53e4e7..10aaca58 100644
+--- a/drivers/AppleAopAudio/AppleAopT8152Core.c
++++ b/drivers/AppleAopAudio/AppleAopT8152Core.c
+@@ -1458,6 +1458,152 @@ int32_t ntasi_t8152_s24_word_value(int32_t word)
+     return (int32_t)((uint32_t)word << 8) >> 8;
+ }
+ 
++#ifdef J715_T8132_AUDIO
++/* Integer-only render. The optional profile reproduces only the measured
++ * crossover slopes, not Apple's gain automation, XTC or speaker protection.
++ * 48 kHz Butterworth sections, low Q first, Q30 coefficients. */
++typedef struct { int32_t b0, b1, b2, a1, a2; } j715_biquad_q30;
++
++#ifdef J715_SPLIT_PREVIEW
++static const j715_biquad_q30 rumble[] = {
++    { 1064155942, -2128311884, 1064155942, -2128267209, 1054614733 },
++    { 1065600866, -2131201732, 1065600866, -2131156997, 1057504642 },
++    { 1068281087, -2136562174, 1068281087, -2136517327, 1062865198 },
++    { 1071803348, -2143606696, 1071803348, -2143561702, 1069909868 },
++};
++static const j715_biquad_q30 low[] = {
++    { 14551029, 29102058, 14551029, -1649955220, 634417514 },
++    { 14701846, 29403692, 14701846, -1667056403, 652121961 },
++    { 15005092, 30010184, 15005092, -1701441764, 687720307 },
++    { 15463429, 30926858, 15463429, -1753413056, 741524947 },
++    { 16079311, 32158622, 16079311, -1823248532, 813823952 },
++    { 16852812, 33705624, 16852812, -1910956552, 904625976 },
++    { 17778245, 35556490, 17778245, -2015892304, 1013263460 },
++};
++static const j715_biquad_q30 high[] = {
++    { 827273296, -1654546592, 827273296, -1621346988, 614004371 },
++    { 855144184, -1710288368, 855144184, -1675970268, 670864644 },
++    { 911911706, -1823823412, 911911706, -1787227153, 786677846 },
++    { 998517427, -1997034854, 998517427, -1956962990, 963364893 },
++};
++#else
++/* Existing experimental 4.5 kHz split. */
++static const j715_biquad_q30 g_j715_w_hpf75   = {  1066313716, -2132627432,  1066313716, -2132576044,  1058936996 };
++static const j715_biquad_q30 g_j715_w_hs380   = {   461817973,  -871865029,   411710304, -2068658271,   996579695 };
++static const j715_biquad_q30 g_j715_w_lpf4k5  = {    64959778,   129919556,    64959778, -1281954717,   468052004 };
++static const j715_biquad_q30 g_j715_t_hpf4k5  = {   705937136, -1411874272,   705937136, -1281954717,   468052004 };
++static const j715_biquad_q30 g_j715_t_hs6k5   = {  1261957462, -1081502894,   303936154,  -809255537,   219904435 };
++
++#endif
++
++static int64_t j715_cascade(const j715_biquad_q30 *c, struct j715_bq_state *s,
++                            size_t count, int64_t x)
++{
++    size_t i;
++    for (i = 0; i < count; ++i) {
++        int64_t y = (c[i].b0 * x + s[i].z1 + (1LL << 29)) >> 30;
++        s[i].z1 = c[i].b1 * x - c[i].a1 * y + s[i].z2;
++        s[i].z2 = c[i].b2 * x - c[i].a2 * y;
++        x = y;
++    }
++    return x;
++}
++
++/* Soft knee at 85% full scale. Keep five guard bits through the cascade. */
++static int32_t j715_sat_s24(int64_t v)
++{
++    const int64_t knee = 7130316LL;  /* 0.85 * 8388608 */
++    const int64_t limit = 8388607LL;
++#ifdef J715_SPLIT_PREVIEW
++    int64_t boosted = (v + 32) >> 6; /* -6.02 dB headroom, no EQ boost */
++#else
++    int64_t boosted = (v * 5LL + 64) >> 7; /* existing 1.25x trim */
++#endif
++    int64_t av = (boosted < 0) ? -boosted : boosted;
++    if (av > knee) {
++        int64_t over = av - knee;
++        int64_t comp = knee + ((over * (limit - knee)) / (over + (limit - knee)));
++        if (comp > limit)
++            comp = limit;
++        return (boosted < 0) ? (int32_t)(-comp) : (int32_t)comp;
++    }
++    return (int32_t)boosted;
++}
++
++void j715_convert(struct j715_dsp_state *state, const uint8_t *src, int32_t *dst,
++                  size_t frames, uint32_t bits)
++{
++    size_t f, ch;
++    if (!state || !src || !dst)
++        return;
++    for (f = 0; f < frames; ++f) {
++        for (ch = 0; ch < 2; ++ch) {
++            struct j715_bq_state *w = state->woofer[ch], *t = state->tweeter[ch];
++            int64_t x = 32LL * s32_to_s24_word(read_pcm_sample_s32(src, f * 2 + ch, bits));
++            int64_t lf, hf;
++#ifdef J715_SPLIT_PREVIEW
++            /* 70 Hz HP8 ahead of LP14 2000 Hz and HP8 2150 Hz. */
++            x = j715_cascade(rumble, w, 4, x);
++            lf = j715_cascade(low, w + 4, 7, x);
++            hf = j715_cascade(high, t, 4, x);
++#else
++            lf = j715_cascade(&g_j715_w_hpf75, w, 1, x);
++            lf = j715_cascade(&g_j715_w_hs380, w + 1, 1, lf);
++            lf = j715_cascade(&g_j715_w_lpf4k5, w + 2, 1, lf);
++            lf = j715_cascade(&g_j715_w_lpf4k5, w + 3, 1, lf);
++            hf = j715_cascade(&g_j715_t_hpf4k5, t, 1, x);
++            hf = j715_cascade(&g_j715_t_hpf4k5, t + 1, 1, hf);
++            hf = j715_cascade(&g_j715_t_hs6k5, t + 2, 1, hf);
++#endif
++            dst[6*f + ch] = dst[6*f + 4 + ch] = j715_sat_s24(lf);
++            dst[6*f + 2 + ch] = j715_sat_s24(hf);
++        }
++    }
++}
++
++/* Four coherent DFT bins at 500, 2000, 4000, 8000 Hz. Report sine peak in
++ * S16 counts, not calibrated V/A or acoustic SPL. Run outside DmaLock. */
++void j715_measure_bins(const int32_t *tx, const int16_t *sense, uint32_t (*bins)[4])
++{
++    static const int16_t sine[96] = {
++        0, 1072, 2139, 3196, 4240, 5266, 6270, 7246, 8192, 9102, 9974, 10803,
++        11585, 12318, 12998, 13623, 14189, 14694, 15137, 15515, 15826, 16069, 16244, 16349,
++        16384, 16349, 16244, 16069, 15826, 15515, 15137, 14694, 14189, 13623, 12998, 12318,
++        11585, 10803, 9974, 9102, 8192, 7246, 6270, 5266, 4240, 3196, 2139, 1072,
++        0, -1072, -2139, -3196, -4240, -5266, -6270, -7246, -8192, -9102, -9974, -10803,
++        -11585, -12318, -12998, -13623, -14189, -14694, -15137, -15515, -15826, -16069, -16244, -16349,
++        -16384, -16349, -16244, -16069, -15826, -15515, -15137, -14694, -14189, -13623, -12998, -12318,
++        -11585, -10803, -9974, -9102, -8192, -7246, -6270, -5266, -4240, -3196, -2139, -1072,
++    };
++    static const unsigned step[] = {1, 4, 8, 16};
++    unsigned ch, bin, f;
++    if ((tx == NULL) == (sense == NULL) || !bins)
++        return;
++    for (ch = 0; ch < (tx ? 6u : 12u); ++ch) {
++        for (bin = 0; bin < 4; ++bin) {
++            int64_t re = 0, im = 0;
++            uint64_t power;
++            uint32_t peak = 0, bit;
++            for (f = 0; f < J715_BIN_FRAMES; ++f) {
++                unsigned k = (f * step[bin]) % 96u;
++                int32_t v = tx ? ntasi_t8152_s24_word_value(tx[6*f+ch]) >> 8 : sense[12*f+ch];
++                re += v * sine[(k+24u)%96u];
++                im += v * sine[k];
++            }
++            /* |sum| <= 480 * 2^29. Leave 4 fractional bits before squaring. */
++            re /= (J715_BIN_FRAMES * 512);
++            im /= (J715_BIN_FRAMES * 512);
++            power = (uint64_t)(re*re + im*im);
++            for (bit = 1u << 20; bit; bit >>= 1) {
++                uint32_t trial = peak | bit;
++                if ((uint64_t)trial * trial <= power)
++                    peak = trial;
++            }
++            bins[ch][bin] = (peak + 8u) >> 4;
++        }
++    }
++}
++#else
+ void ntasi_t8152_convert_to_spkr_frames(const uint8_t *src, int32_t *dst_6ch_s32,
+                                         size_t frames, uint32_t src_bits)
+ {
+@@ -1480,6 +1626,7 @@ void ntasi_t8152_convert_to_spkr_frames(const uint8_t *src, int32_t *dst_6ch_s32
+         dst_6ch_s32[base + 5u] = right;
+     }
+ }
++#endif
+ 
+ /* ======================================================================== */
+ /*  Render Packet Flow-Control Verdict                                      */
+diff --git a/drivers/AppleAopAudio/AppleAopT8152Core.h b/drivers/AppleAopAudio/AppleAopT8152Core.h
+index 13d95d35..957e99ca 100644
+--- a/drivers/AppleAopAudio/AppleAopT8152Core.h
++++ b/drivers/AppleAopAudio/AppleAopT8152Core.h
+@@ -548,10 +548,24 @@ void ntasi_t8152_convert_to_cout_frames(const uint8_t *src, int32_t *dst_2ch_s32
+ /* The 24-bit sample a serializer sends for one DMA word (low 24 bits). */
+ int32_t ntasi_t8152_s24_word_value(int32_t word);
+ 
++#ifdef J715_T8132_AUDIO
++/* State belongs to one ACX stream. A discontinuity must start from silence. */
++struct j715_bq_state { int64_t z1, z2; };
++struct j715_dsp_state {
++    struct j715_bq_state woofer[2][11], tweeter[2][4];
++};
++void j715_convert(struct j715_dsp_state *state, const uint8_t *src, int32_t *dst,
++                  size_t frames, uint32_t bits);
++
++/* Exactly one source per call. 480 frames of six S24 or twelve S16 lanes. */
++#define J715_BIN_FRAMES 480u
++void j715_measure_bins(const int32_t *tx, const int16_t *sense, uint32_t (*bins)[4]);
++#else
+ /* Convert host stereo PCM (16/24/32-bit) to J804 6-ch S24_LE words (spkr DMA):
+  *   slot 0 LW1=L, slot 1 RW1=R, slot 2 LW2=L, slot 3 RW2=R, slot 4 LT=L, slot 5 RT=R. */
+ void ntasi_t8152_convert_to_spkr_frames(const uint8_t *src, int32_t *dst_6ch_s32,
+                                         size_t frames, uint32_t src_bits);
++#endif
+ 
+ /* ======================================================================== */
+ /*  Render Packet Flow-Control Verdict (32-bit wrap-safe)                   */
+diff --git a/drivers/AppleAopAudio/AppleAopT8152Hw.c b/drivers/AppleAopAudio/AppleAopT8152Hw.c
+index 42c0d39d..5d431454 100644
+--- a/drivers/AppleAopAudio/AppleAopT8152Hw.c
++++ b/drivers/AppleAopAudio/AppleAopT8152Hw.c
+@@ -1115,10 +1115,12 @@ static BOOLEAN T8152PumpMailboxesOnce(PNTASI_AOP_T8152_STATE State)
+         }
+     }
+ 
++#ifndef J715_T8132_AUDIO
+     while (T8152MboxTryRecv(&State->SetupMbox, &m0, &ep)) {
+         any = TRUE;
+         T8152ServiceSetupMsg(State, ep, m0, NULL, NULL, NULL);
+     }
++#endif
+     return any;
+ }
+ 
+@@ -1455,10 +1457,12 @@ static NTSTATUS T8142BootAop(PNTASI_AOP_T8152_STATE State)
+     while (T8152Now100ns() < stageDeadline) {
+         BOOLEAN any = FALSE;
+ 
++#ifndef J715_T8132_AUDIO
+         while (T8152MboxTryRecv(smbox, &m0, &ep)) {
+             any = TRUE;
+             T8152ServiceSetupMsg(State, ep, m0, &setupHello, NULL, NULL);
+         }
++#endif
+         while (T8152Now100ns() < stageDeadline && T8152MboxTryRecv(mbox, &m0, &ep)) {
+             any = TRUE;
+             if (ep == 0u) {
+@@ -1530,6 +1534,15 @@ static NTSTATUS T8142BootAop(PNTASI_AOP_T8152_STATE State)
+     T8152_LOG(DPFLTR_INFO_LEVEL, "J813 AOP RTKit up (v%u, sys=0x%08x, app=0x%08x)",
+               State->RtkitVersion, State->SystemEpMask, State->AppEpMask);
+ 
++#ifdef J715_T8132_AUDIO
++    /* T8132 (J715) has no setup port (HW_CFG_T8132.setup_port = false); touching
++     * 0x3d067c000 triggers a hardware SError. Go straight to AFK bring-up. */
++    UNREFERENCED_PARAMETER(smbox);
++    UNREFERENCED_PARAMETER(setupHello);
++    UNREFERENCED_PARAMETER(setupPwrSent);
++    State->SetupDone = TRUE;
++    return T8152BootStartAfk(State);
++#else
+     /* Stage 2: setup port. Wait up to 1 s for the map to complete, request AP
+      * power, then up to 8 s for AP power ON and every endpoint's rings. */
+     stageStart = T8152Now100ns();
+@@ -1575,6 +1588,7 @@ static NTSTATUS T8142BootAop(PNTASI_AOP_T8152_STATE State)
+               setupHello ? 1u : 0u);
+ 
+     return T8152BootStartAfk(State);
++#endif
+ }
+ 
+ static NTSTATUS T8152EpicWrappedCall(PNTASI_AOP_T8152_STATE State,
+@@ -2540,6 +2554,8 @@ static VOID T8152ReadAdtIdentity(PNTASI_AOP_T8152_STATE State)
+         if (State->Prof.Board == NtasiAopBoardJ813) {
+             if (State->HandoffValid && State->Handoff.ext_board_id == J815_AUDIO_BOARD_ID)
+                 RtlCopyMemory(State->AdtBoard, "j815\0\0\0\0", NTASI_SGV2_BOARD_MAX);
++            else if (State->HandoffValid && State->Handoff.ext_board_id == J715_AUDIO_BOARD_ID)
++                RtlCopyMemory(State->AdtBoard, "j715\0\0\0\0", NTASI_SGV2_BOARD_MAX);
+             else
+                 RtlCopyMemory(State->AdtBoard, "j813\0\0\0\0", NTASI_SGV2_BOARD_MAX);
+             State->AdtBoardValid = TRUE;
+@@ -2650,6 +2666,32 @@ static NTSTATUS T8152AmpsInit(PNTASI_AOP_T8152_STATE State)
+ 
+     State->SpeakerAudibleReg = T8152ReadSpeakerAudibleRegistry(State->Device);
+     State->SpeakerguardRequiredReg = T8152ReadSpeakerguardRequiredRegistry(State->Device);
++#ifdef J715_T8132_AUDIO
++    State->RouteVerified = 0;
++    RtlZeroMemory(State->Route, sizeof(State->Route));
++    if (!State->HandoffValid || State->Handoff.ext_board_id != J715_AUDIO_BOARD_ID ||
++        State->Prof.AmpCount != 6 || State->Prof.SpkrSlots != 6 ||
++        State->Prof.SenseFrameBytes != 24)
++        return STATUS_DEVICE_CONFIGURATION_ERROR;
++#ifdef J715_SPLIT_PREVIEW
++    if (State->Handoff.speaker_id != 3u || State->Handoff.speaker_config_len != 24u)
++        return STATUS_DEVICE_CONFIGURATION_ERROR;
++#endif
++    /* ADT carries one four-byte row per amp. Check PCM and the byte pair,
++     * without assuming the polarity of Apple's two sense columns. */
++    if (State->Handoff.speaker_config_len == 24u) {
++        for (i = 0; i < 6u; ++i) {
++            const UCHAR *row = &State->Handoff.speaker_config[i * 4u];
++            const struct ntasi_tas2764_amp_desc *amp = &State->Prof.Amps[i];
++            if (row[0] != amp->tdm_slot ||
++                !((row[2] == amp->vmon_slot && row[3] == amp->imon_slot) ||
++                  (row[2] == amp->imon_slot && row[3] == amp->vmon_slot)))
++                return STATUS_DEVICE_CONFIGURATION_ERROR;
++        }
++    }
++    /* J715 uses in-kernel AppleSpeakerSafetyCore with hard dvc_floor >= 40 (-20 dB). */
++    State->EffectiveDvcFloor = ntasi_t8152_clamp_dvc(0u, State->Handoff.dvc_floor);
++#else
+     if (State->Prof.Board == NtasiAopBoardJ813 &&
+         State->SpeakerguardRequiredReg != 0u &&
+         State->SpeakerAudibleReg == 1u) {
+@@ -2657,6 +2699,7 @@ static NTSTATUS T8152AmpsInit(PNTASI_AOP_T8152_STATE State)
+     } else {
+         State->EffectiveDvcFloor = ntasi_t8152_clamp_dvc(0u, State->Handoff.dvc_floor);
+     }
++#endif
+ 
+     gainMax = (State->Handoff.amp_gain_max > 0u &&
+                State->Handoff.amp_gain_max <= NTASI_TAS2764_AMP_GAIN_MAX)
+@@ -2755,11 +2798,65 @@ static NTSTATUS T8152AmpsInit(PNTASI_AOP_T8152_STATE State)
+ 
+         State->AmpDvcCurrent[i] = rbDvc;
+         State->AmpGainReadback[i] = rbChnl0;
++#ifdef J715_T8132_AUDIO
++        /* Verify page zero while still clamped. Do not unmute if an amp could
++         * receive another driver's band or feed back the wrong sense pair. */
++        {
++            static const UCHAR regs[] = {
++                NTASI_TAS2764_REG_TDM_CFG2, NTASI_TAS2764_REG_TDM_CFG3,
++                NTASI_TAS2764_REG_TDM_CFG5, NTASI_TAS2764_REG_TDM_CFG6,
++                NTASI_TAS2764_REG_DC_BLK0, NTASI_TAS2764_REG_DC_BLK1
++            };
++            static const UCHAR masks[] = {0x3f, 0xff, 0x7f, 0x7f, 0x07, 0xff};
++            UCHAR *route = State->Route[i];
++            route[0] = State->Prof.Amps[i].i2c_addr;
++            route[1] = rbChnl0;
++            for (k = 0; k < RTL_NUMBER_OF(regs); ++k) {
++                size_t n = count;
++                while (n && (script[n-1].page != 0 || script[n-1].reg != regs[k]))
++                    --n;
++                status = T8152AmpReadReg(State, route[0], regs[k], &route[k+2]);
++                if (!n || !NT_SUCCESS(status) ||
++                    ((route[k+2] ^ script[n-1].value) & masks[k])) {
++                    T8152_LOG(DPFLTR_ERROR_LEVEL, "amp %u register 0x%02x readback=0x%02x status=0x%08x",
++                              i, regs[k], route[k+2], status);
++                    T8152EmergencyDropSdz(State, "speaker routing readback failed");
++                    return STATUS_IO_DEVICE_ERROR;
++                }
++            }
++            State->RouteVerified |= 1u << i;
++        }
++#endif
+         State->AmpProbeMask |= (1u << i);
+     }
+ 
+     /* Initialize in-kernel AppleSpeakerSafetyCore (assume_hot = TRUE).
+      * When SpeakerAudible == 0 or BOP_VALID == 0, base_dvc stays 0xC8! */
++#ifdef J715_T8132_AUDIO
++    {
++        /* J715 amp slot order matches ntasi_t8142_j815_amps:
++         * 0:LW1, 1:RW1, 2:LT, 3:RT, 4:LW2, 5:RW2.
++         * MUST be static: ntasi_spksafe_supervisor_init() stores the cfg pointer! */
++        static struct ntasi_spksafe_speaker_cfg j715Spk[NTASI_SPKSAFE_SPEAKER_COUNT];
++        j715Spk[0] = ntasi_t8152_j804_speakers[0]; /* LW1 */
++        j715Spk[1] = ntasi_t8152_j804_speakers[1]; /* RW1 */
++        j715Spk[2] = ntasi_t8152_j804_speakers[4]; /* LT */
++        j715Spk[2].vs_chan = 4u; j715Spk[2].is_chan = 5u;
++        j715Spk[3] = ntasi_t8152_j804_speakers[5]; /* RT */
++        j715Spk[3].vs_chan = 6u; j715Spk[3].is_chan = 7u;
++        j715Spk[4] = ntasi_t8152_j804_speakers[2]; /* LW2 */
++        j715Spk[4].vs_chan = 8u; j715Spk[4].is_chan = 9u;
++        j715Spk[5] = ntasi_t8152_j804_speakers[3]; /* RW2 */
++        j715Spk[5].vs_chan = 10u; j715Spk[5].is_chan = 11u;
++        baseDvc = T8152SpeakerOutputPermitted(State)
++                      ? (UCHAR)State->EffectiveDvcFloor
++                      : (UCHAR)NTASI_TAS2764_DVC_LOCKED;
++        ntasi_spksafe_supervisor_init(&State->Supervisor,
++                                      &ntasi_spksafe_j414s_globals,
++                                      j715Spk,
++                                      baseDvc, true, T8152Now100ns());
++    }
++#else
+     baseDvc = (State->Prof.Board == NtasiAopBoardJ804 && T8152SpeakerOutputPermitted(State))
+                   ? (UCHAR)State->EffectiveDvcFloor
+                   : (UCHAR)NTASI_TAS2764_DVC_LOCKED;
+@@ -2768,6 +2865,7 @@ static NTSTATUS T8152AmpsInit(PNTASI_AOP_T8152_STATE State)
+                                   &ntasi_spksafe_j414s_globals,
+                                   ntasi_t8152_j804_speakers,
+                                   baseDvc, true, T8152Now100ns());
++#endif
+ 
+     WdfSpinLockAcquire(State->DmaLock);
+     ntasi_sgv2_set_audible_opt_in(&State->Sgv2,
+@@ -2843,6 +2941,7 @@ static NTSTATUS T8152AmpsEnterActive(PNTASI_AOP_T8152_STATE State)
+     if (!T8152SpeakerOutputPermitted(State))
+         return STATUS_ACCESS_DENIED;
+ 
++#ifndef J715_T8132_AUDIO
+     if (State->Prof.Board == NtasiAopBoardJ813) {
+         BOOLEAN leaseOk;
+ 
+@@ -2852,6 +2951,7 @@ static NTSTATUS T8152AmpsEnterActive(PNTASI_AOP_T8152_STATE State)
+         if (!leaseOk)
+             return STATUS_ACCESS_DENIED;
+     }
++#endif
+ 
+     for (i = 0u; i < State->Prof.AmpCount; i++) {
+         struct ntasi_tas2764_write script[4];
+@@ -2859,16 +2959,24 @@ static NTSTATUS T8152AmpsEnterActive(PNTASI_AOP_T8152_STATE State)
+         UCHAR wantDvc;
+ 
+         WdfSpinLockAcquire(State->DmaLock);
++#ifndef J715_T8132_AUDIO
+         if (State->Prof.Board == NtasiAopBoardJ813) {
+             wantDvc = ntasi_t8142_dvc_for_ceiling(State->Sgv2.granted_ceiling_cdb,
+                                                   State->EffectiveDvcFloor);
+         } else {
+             wantDvc = ntasi_spksafe_supervisor_dvc(&State->Supervisor, i);
+         }
++#else
++        wantDvc = ntasi_spksafe_supervisor_dvc(&State->Supervisor, i);
++#endif
+         WdfSpinLockRelease(State->DmaLock);
++#ifdef J715_T8132_AUDIO
++        wantDvc = ntasi_t8152_clamp_dvc(wantDvc, State->Handoff.dvc_floor);
++#else
+         if (State->Prof.Board != NtasiAopBoardJ813) {
+             wantDvc = ntasi_t8152_clamp_dvc(wantDvc, State->Handoff.dvc_floor);
+         }
++#endif
+ 
+         if (((State->Prof.Board == NtasiAopBoardJ813 && State->SpeakerguardRequiredReg != 0u)
+                  ? ntasi_tas2764_build_output_enable_script_floor(
+@@ -3090,6 +3198,13 @@ static VOID T8152EvtDmaTimer(WDFTIMER Timer)
+                                                (SIZE_T)slot * st->ChSense.PeriodBytes);
+             KeMemoryBarrier();
+ 
++#ifdef J715_T8132_AUDIO
++            if (st->SpeakerRenderRunning && st->AmpsOutputActive && !st->SenseStamp &&
++                st->ChSense.PeriodBytes >= sizeof(st->SenseWindow)) {
++                RtlCopyMemory(st->SenseWindow, ptr, sizeof(st->SenseWindow));
++                st->SenseStamp = now100ns;
++            }
++#endif
+             if (st->SenseStaging != NULL && st->Prof.SenseFeedsSupervisor) {
+                 ULONG copyFrames = NTASI_T8152_SENSE_PERIOD_FRAMES;
+                 if (st->SenseStagingFrames + copyFrames > NTASI_T8152_SENSE_BLOCK_FRAMES)
+@@ -3119,13 +3234,16 @@ static VOID T8152EvtDmaTimer(WDFTIMER Timer)
+     }
+ 
+     /* Run speaker safety / speakerguardd v2 lease watchdog tick right here too! */
++#ifndef J715_T8132_AUDIO
+     if (st->Prof.Board == NtasiAopBoardJ813) {
+         (VOID)ntasi_sgv2_tick(&st->Sgv2, now100ns);
+         if ((st->Supervisor.tripped || st->Sgv2.hard_fault) && st->AmpsSdzHigh) {
+             ntasi_sgv2_on_hard_fault(&st->Sgv2);
+             T8152EmergencyDropSdz(st, ntasi_spksafe_trip_reason_name(st->Supervisor.trip_mask));
+         }
+-    } else if (st->AmpsReady && (st->SpeakerRenderRunning || st->Supervisor.output_active)) {
++    } else
++#endif
++    if (st->AmpsReady && (st->SpeakerRenderRunning || st->Supervisor.output_active)) {
+         (VOID)ntasi_spksafe_supervisor_tick(&st->Supervisor, now100ns);
+         if (st->Supervisor.tripped && st->AmpsSdzHigh) {
+             T8152EmergencyDropSdz(st, ntasi_spksafe_trip_reason_name(st->Supervisor.trip_mask));
+@@ -3140,6 +3258,7 @@ static VOID T8152EvtDmaTimer(WDFTIMER Timer)
+             PUCHAR ptr = st->ChSpkr.RingVa + (SIZE_T)slot * st->ChSpkr.PeriodBytes;
+             BOOLEAN permitted;
+ 
++#ifndef J715_T8132_AUDIO
+             if (st->Prof.Board == NtasiAopBoardJ813) {
+                 permitted = T8152SpeakerOutputPermitted(st) &&
+                             st->AmpsOutputActive &&
+@@ -3150,6 +3269,11 @@ static VOID T8152EvtDmaTimer(WDFTIMER Timer)
+                             st->AmpsOutputActive &&
+                             ntasi_spksafe_render_permitted(&st->Supervisor, now100ns);
+             }
++#else
++            permitted = T8152SpeakerOutputPermitted(st) &&
++                        st->AmpsOutputActive &&
++                        ntasi_spksafe_render_permitted(&st->Supervisor, now100ns);
++#endif
+ 
+             if (permitted && st->StreamHooks[NtasiT8152StreamSpkr] != NULL) {
+                 ULONG produced = AppleAopT8152AcxFetchRenderLocked(
+@@ -3174,6 +3298,17 @@ static VOID T8152EvtDmaTimer(WDFTIMER Timer)
+                 }
+                 RtlZeroMemory(ptr, st->ChSpkr.PeriodBytes);
+             }
++#ifdef J715_T8132_AUDIO
++            if (permitted && st->SpeakerRenderRunning && !st->TxStamp &&
++                st->ChSpkr.PeriodBytes == sizeof(st->TxWindow)) {
++                RtlCopyMemory(st->TxWindow, ptr, sizeof(st->TxWindow));
++                st->TxStamp = now100ns;
++            }
++            if (!permitted && st->StreamHooks[NtasiT8152StreamSpkr]) {
++                struct j715_dsp_state *dsp = &st->StreamHooks[NtasiT8152StreamSpkr]->Dsp;
++                RtlZeroMemory(dsp, sizeof(*dsp));
++            }
++#endif
+             KeMemoryBarrier();
+             T8152AdmacSubmitDesc(&st->ChSpkr, slot);
+             st->ChSpkr.NextCompleteIdx = (slot + 1u) % st->ChSpkr.Periods;
+@@ -3226,6 +3361,8 @@ static VOID T8152EvtDmaTimer(WDFTIMER Timer)
+     WdfSpinLockRelease(st->DmaLock);
+ }
+ 
++static VOID T8152PublishStatusRegistry(PNTASI_AOP_T8152_STATE State, BOOLEAN Flush, BOOLEAN Watchdog);
++
+ static VOID T8152EvtWatchdogTimer(WDFTIMER Timer)
+ {
+     PNTASI_AOP_ADAPTER parent = AppleAopGetContext(WdfTimerGetParentObject(Timer));
+@@ -3254,6 +3391,11 @@ static VOID T8152EvtWatchdogTimer(WDFTIMER Timer)
+                 ntasi_spksafe_supervisor_on_die_temp(&st->Supervisor, i, tempRaw);
+                 WdfSpinLockRelease(st->DmaLock);
+             }
++            {
++                UCHAR live0 = 0xFFu;
++                if (NT_SUCCESS(T8152AmpReadReg(st, addr, 0x42u, &live0)))
++                    st->AmpLive0[i] = live0;
++            }
+             if (NT_SUCCESS(T8152AmpReadReg(st, addr, NTASI_TAS2764_REG_INT_LTCH0, &ltch0))) {
+                 BOOLEAN spkrIdle = (!st->SvcSpkr.Running && !st->SpeakerRenderRunning &&
+                                     !st->AmpsSenseArmed && !st->AmpsOutputActive);
+@@ -3294,9 +3436,11 @@ static VOID T8152EvtWatchdogTimer(WDFTIMER Timer)
+ 
+         if (trippedNow || st->NeedEmergencyCutoff) {
+             T8152EmergencyDropSdz(st, ntasi_spksafe_trip_reason_name(st->Supervisor.trip_mask));
++#ifndef J715_T8132_AUDIO
+         } else if (st->Prof.Board == NtasiAopBoardJ813) {
+             /* J813: speakerguardd v2 owns MUTE <-> ACTIVE and DVC ceiling. */
+             (VOID)T8152Sgv2SyncHardwareLocked(st);
++#endif
+         } else if (st->SpeakerRenderRunning && T8152SpeakerOutputPermitted(st)) {
+             BOOLEAN armed = FALSE;
+ 
+@@ -3334,6 +3478,10 @@ static VOID T8152EvtWatchdogTimer(WDFTIMER Timer)
+                             T8152EmergencyDropSdz(st, "DVC I2C write failure");
+                             break;
+                         }
++#ifdef J715_T8132_AUDIO
++                        if (!NT_SUCCESS(T8152VerifyDvc(st, i, wantDvc)))
++                            break;
++#endif
+                         st->AmpDvcCurrent[i] = wantDvc;
+                     }
+                 }
+@@ -3351,6 +3499,11 @@ static VOID T8152EvtWatchdogTimer(WDFTIMER Timer)
+         (VOID)T8152PumpMailboxesOnce(st);
+     }
+ 
++    /* 4. Publish live runtime status + per-stream diagnostics every 500 ms (10 x 50 ms). */
++    if ((st->WatchdogTicks % 10u) == 0u) {
++        T8152PublishStatusRegistry(st, FALSE, TRUE);
++    }
++
+     if (st->WatchdogActive && st->WatchdogTimer != NULL) {
+         (VOID)WdfTimerStart(st->WatchdogTimer,
+                             WDF_REL_TIMEOUT_IN_MS(NTASI_T8152_WATCHDOG_TIMER_MS));
+@@ -3774,6 +3927,9 @@ NTSTATUS AppleAopT8152StreamStart(PNTASI_AOP_T8152_STATE State,
+         }
+ 
+         WdfSpinLockAcquire(State->DmaLock);
++#ifdef J715_T8132_AUDIO
++        State->TxStamp = State->SenseStamp = 0;
++#endif
+         State->SpeakerRenderRunning = TRUE;
+         WdfSpinLockRelease(State->DmaLock);
+ 
+@@ -3888,9 +4044,16 @@ VOID AppleAopT8152StreamStop(PNTASI_AOP_T8152_STATE State,
+         /* Force digital silence on TX1 first while keeping TX1/RX1/TDM clocks alive! */
+         WdfSpinLockAcquire(State->DmaLock);
+         State->SpeakerRenderRunning = FALSE;
++#ifdef J715_T8132_AUDIO
++        State->TxStamp = State->SenseStamp = 0;
++#endif
+         ntasi_spksafe_supervisor_set_output_active(&State->Supervisor, false, T8152Now100ns());
+         WdfSpinLockRelease(State->DmaLock);
+ 
++#ifdef J715_T8132_AUDIO
++        RtlZeroMemory(State->TxWindow, sizeof(State->TxWindow));
++        RtlZeroMemory(State->SenseWindow, sizeof(State->SenseWindow));
++#endif
+         /* Safe ramp: ACTIVE -> MUTE (10 ms) -> pre_shutdown + SHUTDOWN(0x82) + post_shutdown (10 ms)
+          * BEFORE stopping ADMAC TX1/RX1 and AOP TDM clocks! */
+         T8152AmpsShutdown(State);
+@@ -4137,10 +4300,168 @@ VOID AppleAopT8152RecordStreamDiag(PNTASI_AOP_T8152_STATE State,
+ }
+ 
+ /* Flush only while the disk is sure to be up: not from a D0 entry. */
+-static VOID T8152PublishStatusRegistry(PNTASI_AOP_T8152_STATE State, BOOLEAN Flush)
++typedef struct _NTASI_T8152_STREAM_LIVE {
++    ULONG     PrepareCount;
++    ULONG     RunCount;
++    ULONG     PauseCount;
++    ULONG     ReleaseCount;
++    LONG      LastRunStatus;
++    ULONG     AopHeldState;
++    ULONG     AopPwrdParam;
++    ULONG     AopRunning;
++    ULONG     DmaActive;
++    ULONG     DmaDescRing;
++    ULONG     DmaReportRing;
++    ULONG     DmaResidue;
++    ULONGLONG PacketsCompleted;
++} NTASI_T8152_STREAM_LIVE;
++
++typedef struct _NTASI_T8152_LIVE_DIAG {
++    ULONG                   Version;
++    ULONG                   Size;
++    ULONG                   Magic;
++    ULONG                   PublishSeq;
++    NTASI_T8152_STREAM_LIVE Stream[2]; /* 0 = Spkr, 1 = Cout */
++    ULONG                   SenseActive;
++    ULONG                   SenseDescRing;
++    ULONG                   SenseReportRing;
++    ULONG                   SenseResidue;
++    ULONGLONG               SpeakerFramesWritten;
++    ULONGLONG               SpeakerUnderruns;
++    ULONGLONG               SpeakerAuthDenied;
++    ULONG                   BlockReasonMask;
++    ULONG                   Reserved0;
++    UCHAR                   AmpLive0[6];
++    UCHAR                   Reserved1[2];
++} NTASI_T8152_LIVE_DIAG;
++
++static VOID T8152FillLiveDiag(PNTASI_AOP_T8152_STATE State, NTASI_T8152_LIVE_DIAG *Out)
++{
++    ULONG i;
++    ULONG blockMask = 0u;
++    BOOLEAN supArmed = FALSE;
++    BOOLEAN supTripped = FALSE;
++    BOOLEAN spkrClientValid = FALSE;
++
++    RtlZeroMemory(Out, sizeof(*Out));
++    Out->Version = 1u;
++    Out->Size = (ULONG)sizeof(*Out);
++    Out->Magic = 0x444C3531u; /* "15LD" */
++    Out->PublishSeq = ++State->LivePublishSeq;
++
++    WdfSpinLockAcquire(State->DmaLock);
++    for (i = 0u; i < 2u; i++) {
++        PNTASI_T8152_DMA_CHANNEL ch = (i == 0u) ? &State->ChSpkr : &State->ChCout;
++        PNTASI_T8152_AOP_SERVICE svc = (i == 0u) ? &State->SvcSpkr : &State->SvcCout;
++        PNTASI_T8152_ACX_STREAM_HOOK hook =
++            State->StreamHooks[(i == 0u) ? NtasiT8152StreamSpkr : NtasiT8152StreamCout];
++
++        Out->Stream[i].PrepareCount = State->PrepareCount[i];
++        Out->Stream[i].RunCount = State->RunCount[i];
++        Out->Stream[i].PauseCount = State->PauseCount[i];
++        Out->Stream[i].ReleaseCount = State->ReleaseCount[i];
++        Out->Stream[i].LastRunStatus = State->LastRunStatus[i];
++        Out->Stream[i].AopHeldState = svc->HeldState;
++        Out->Stream[i].AopPwrdParam = svc->PwrdParam;
++        Out->Stream[i].AopRunning = svc->Running ? 1u : 0u;
++        Out->Stream[i].DmaActive = ch->Active ? 1u : 0u;
++        if (ch->Active && ch->AdmacBase != NULL) {
++            ULONG cb = T8152ChanBase(State, ch);
++            Out->Stream[i].DmaDescRing = T8152Read32(ch->AdmacBase, cb + NTASI_T8152_ADMAC_CH_DESC_RING);
++            Out->Stream[i].DmaReportRing = T8152Read32(ch->AdmacBase, cb + NTASI_T8152_ADMAC_CH_REPORT_RING);
++            Out->Stream[i].DmaResidue = T8152Read32(ch->AdmacBase, cb + 0x64u);
++        }
++        if (hook != NULL)
++            Out->Stream[i].PacketsCompleted = hook->PacketsCompleted;
++    }
++
++    Out->SenseActive = State->ChSense.Active ? 1u : 0u;
++    if (State->ChSense.Active && State->ChSense.AdmacBase != NULL) {
++        ULONG cb = T8152ChanBase(State, &State->ChSense);
++        Out->SenseDescRing = T8152Read32(State->ChSense.AdmacBase, cb + NTASI_T8152_ADMAC_CH_DESC_RING);
++        Out->SenseReportRing = T8152Read32(State->ChSense.AdmacBase, cb + NTASI_T8152_ADMAC_CH_REPORT_RING);
++        Out->SenseResidue = T8152Read32(State->ChSense.AdmacBase, cb + 0x64u);
++    }
++
++    Out->SpeakerFramesWritten = State->SpeakerFramesWritten;
++    Out->SpeakerUnderruns = State->SpeakerUnderruns;
++    Out->SpeakerAuthDenied = State->SpeakerAuthDenied;
++    supArmed = State->Supervisor.armed ? TRUE : FALSE;
++    supTripped = State->Supervisor.tripped ? TRUE : FALSE;
++    if (State->StreamHooks[NtasiT8152StreamSpkr] != NULL)
++        spkrClientValid = State->StreamHooks[NtasiT8152StreamSpkr]->ClientPacketValid ? TRUE : FALSE;
++    WdfSpinLockRelease(State->DmaLock);
++
++    if (!T8152SpeakerOutputPermitted(State)) blockMask |= (1u << 0);
++    if (!State->AmpsReady)                   blockMask |= (1u << 1);
++    if (!State->AmpsSdzHigh)                 blockMask |= (1u << 2);
++    if (!State->AmpsSenseArmed)              blockMask |= (1u << 3);
++    if (!State->AmpsOutputActive)            blockMask |= (1u << 4);
++    if (supTripped)                          blockMask |= (1u << 5);
++    if (!supArmed)                           blockMask |= (1u << 6);
++    if (State->ChSense.PeriodsCompleted == 0) blockMask |= (1u << 7);
++    if (State->ChSpkr.PeriodsCompleted == 0) blockMask |= (1u << 8);
++    if (!spkrClientValid)                    blockMask |= (1u << 9);
++    if (!State->SpeakerRenderRunning)        blockMask |= (1u << 10);
++    Out->BlockReasonMask = blockMask;
++
++    for (i = 0u; i < 6u; i++)
++        Out->AmpLive0[i] = State->AmpLive0[i];
++}
++
++#ifdef J715_T8132_AUDIO
++/* Passive watchdog, CtrlLock held. A nonzero stamp freezes that buffer until
++ * it is consumed. Never export PCM, and do not republish a stale window. */
++typedef struct _J715_SPECTRUM {
++    ULONG Version, Size, Sequence, Profile;
++    ULONG SpeakerId, RouteVerified, Running, Active;
++    ULONGLONG TxStamp, SenseStamp;
++    UCHAR Route[6][8];
++    uint32_t Tx[6][4], Sense[12][4];
++} J715_SPECTRUM;
++C_ASSERT(sizeof(J715_SPECTRUM) == 384);
++
++static VOID J715PublishSpectrum(PNTASI_AOP_T8152_STATE st, WDFKEY key, ULONG seq)
++{
++    DECLARE_CONST_UNICODE_STRING(name, L"J715SpeakerSpectrumV1");
++    J715_SPECTRUM r = {0};
++    r.Version = 1;
++    r.Size = sizeof(r);
++    r.Sequence = seq;
++#ifdef J715_SPLIT_PREVIEW
++    r.Profile = 1;
++#endif
++    r.SpeakerId = st->Handoff.speaker_id;
++    r.RouteVerified = st->RouteVerified;
++    RtlCopyMemory(r.Route, st->Route, sizeof(r.Route));
++    WdfSpinLockAcquire(st->DmaLock);
++    r.Running = st->SpeakerRenderRunning;
++    r.Active = st->AmpsOutputActive && st->AmpsSdzHigh && !st->Supervisor.tripped;
++    r.TxStamp = st->TxStamp;
++    r.SenseStamp = st->SenseStamp;
++    WdfSpinLockRelease(st->DmaLock);
++    if (r.TxStamp) {
++        j715_measure_bins(st->TxWindow, NULL, r.Tx);
++        RtlZeroMemory(st->TxWindow, sizeof(st->TxWindow));
++    }
++    if (r.SenseStamp) {
++        j715_measure_bins(NULL, st->SenseWindow, r.Sense);
++        RtlZeroMemory(st->SenseWindow, sizeof(st->SenseWindow));
++    }
++    WdfSpinLockAcquire(st->DmaLock);
++    if (r.TxStamp) st->TxStamp = 0;
++    if (r.SenseStamp) st->SenseStamp = 0;
++    WdfSpinLockRelease(st->DmaLock);
++    (VOID)WdfRegistryAssignValue(key, &name, REG_BINARY, sizeof(r), &r);
++}
++#endif
++
++static VOID T8152PublishStatusRegistry(PNTASI_AOP_T8152_STATE State, BOOLEAN Flush, BOOLEAN Watchdog)
+ {
+     DECLARE_CONST_UNICODE_STRING(valueName, L"AppleAopT8152StatusV1");
++    DECLARE_CONST_UNICODE_STRING(liveName, L"AppleAopT8152LiveDiagV1");
+     NTASI_AOP_T8152_STATUS_REPORT report;
++    NTASI_T8152_LIVE_DIAG live;
+     WDFKEY key = NULL;
+     NTSTATUS st;
+ 
+@@ -4148,12 +4469,20 @@ static VOID T8152PublishStatusRegistry(PNTASI_AOP_T8152_STATE State, BOOLEAN Flu
+         return;
+ 
+     AppleAopT8152FillStatusReport(State, &report);
++    T8152FillLiveDiag(State, &live);
+     st = WdfDeviceOpenRegistryKey(State->Device, PLUGPLAY_REGKEY_DEVICE, KEY_WRITE,
+                                   WDF_NO_OBJECT_ATTRIBUTES, &key);
+     if (!NT_SUCCESS(st))
+         return;
+ 
+     (VOID)WdfRegistryAssignValue(key, &valueName, REG_BINARY, (ULONG)sizeof(report), &report);
++    (VOID)WdfRegistryAssignValue(key, &liveName, REG_BINARY, (ULONG)sizeof(live), &live);
++#ifdef J715_T8132_AUDIO
++    if (Watchdog && State->Handoff.ext_board_id == J715_AUDIO_BOARD_ID)
++        J715PublishSpectrum(State, key, live.PublishSeq);
++#else
++    UNREFERENCED_PARAMETER(Watchdog);
++#endif
+     if (Flush && WdfRegistryWdmGetHandle(key) != NULL)
+         (VOID)ZwFlushKey(WdfRegistryWdmGetHandle(key));
+     WdfRegistryClose(key);
+@@ -4203,6 +4532,9 @@ static NTSTATUS T8152PrepareFirmwareMemory(PNTASI_AOP_T8152_STATE st)
+         st->Prof.SpkrSlots = NTASI_T8142_J815_SPKR_SLOTS;
+         st->Prof.SpkrFrameBytes = NTASI_T8142_J815_SPKR_FRAME_BYTES;
+         st->Prof.SenseFrameBytes = NTASI_T8142_J815_SENSE_FRAME_BYTES;
++#ifdef J715_T8132_AUDIO
++        st->Prof.SenseFeedsSupervisor = TRUE;
++#endif
+     }
+     st->ArenaVa = (PUCHAR)st->Mapped[NTASI_T8152_RES_ARENA];
+     RtlZeroMemory(st->ArenaVa + NTASI_T8152_ARENA_SENSORS_OFF, NTASI_T8152_PAGE_SIZE);
+@@ -4499,6 +4831,9 @@ NTSTATUS AppleAopT8152PrepareHardware(PNTASI_AOP_ADAPTER Adapter,
+ 
+     WDF_TIMER_CONFIG_INIT_PERIODIC(&timerCfg, T8152EvtDmaTimer, NTASI_T8152_DMA_TIMER_MS);
+     timerCfg.AutomaticSerialization = FALSE;
++#ifdef J715_T8132_AUDIO
++    timerCfg.UseHighResolutionTimer = WdfTrue;
++#endif
+     WDF_OBJECT_ATTRIBUTES_INIT(&attrs);
+     attrs.ParentObject = Adapter->Device;
+     attrs.ExecutionLevel = WdfExecutionLevelDispatch;
+@@ -4590,7 +4925,7 @@ NTSTATUS AppleAopT8152PrepareHardware(PNTASI_AOP_ADAPTER Adapter,
+     status = T8152StartFirmware(st, TRUE);
+     if (!NT_SUCCESS(status)) {
+         st->LastError = (LONG)status;
+-        T8152PublishStatusRegistry(st, TRUE);
++        T8152PublishStatusRegistry(st, TRUE, FALSE);
+         /* Stay loaded (return STATUS_SUCCESS) so KMDF does not retry PrepareHardware
+          * and overwrite Try #1's diagnostic telemetry, and IOCTL stays reachable. */
+         return STATUS_SUCCESS;
+@@ -4601,7 +4936,7 @@ NTSTATUS AppleAopT8152PrepareHardware(PNTASI_AOP_ADAPTER Adapter,
+     status = AppleAopT8152AcxCreateCircuits(st);
+     if (!NT_SUCCESS(status)) {
+         st->LastError = (LONG)status;
+-        T8152PublishStatusRegistry(st, TRUE);
++        T8152PublishStatusRegistry(st, TRUE, FALSE);
+         return status;
+     }
+ 
+@@ -4616,7 +4951,7 @@ NTSTATUS AppleAopT8152PrepareHardware(PNTASI_AOP_ADAPTER Adapter,
+     Adapter->HardwareReady = TRUE;
+     st->Stage = 8u;
+     st->LastError = (LONG)STATUS_SUCCESS;
+-    T8152PublishStatusRegistry(st, TRUE);
++    T8152PublishStatusRegistry(st, TRUE, FALSE);
+ 
+     {
+         ULONG id0 = 0u, id1 = 0u;
+@@ -4633,7 +4968,7 @@ NTSTATUS AppleAopT8152PrepareHardware(PNTASI_AOP_ADAPTER Adapter,
+ 
+ fail:
+     st->LastError = (LONG)status;
+-    T8152PublishStatusRegistry(st, TRUE);
++    T8152PublishStatusRegistry(st, TRUE, FALSE);
+     if (st->SenseStaging != NULL) {
+         ExFreePoolWithTag(st->SenseStaging, NTASI_T8152_POOL_TAG);
+         st->SenseStaging = NULL;
+@@ -4713,7 +5048,7 @@ VOID AppleAopT8152D0Entry(PNTASI_AOP_ADAPTER Adapter, WDF_POWER_DEVICE_STATE Pre
+ 
+     if (action != NTASI_AOP_RESUME_LIVE) {
+         AppleAopT8152AcxNotifyJackState(st, headphone, headsetMic);
+-        T8152PublishStatusRegistry(st, FALSE);
++        T8152PublishStatusRegistry(st, FALSE, FALSE);
+     }
+     if (!NT_SUCCESS(status)) {
+         /* The flags are clear, so streams, sensors and the interlock fail
+@@ -4932,7 +5267,11 @@ VOID AppleAopT8152FillStatusReport(PNTASI_AOP_T8152_STATE State,
+     Report->AmpCount = State->Prof.AmpCount;
+     Report->AuraMediaCaps = State->AuraMediaCaps;
+     Report->MboxStatus = T8152MboxStatus(&State->Mbox);
++#ifdef J715_T8132_AUDIO
++    Report->SetupMboxStatus = 0u;
++#else
+     Report->SetupMboxStatus = T8152MboxStatus(&State->SetupMbox);
++#endif
+     Report->SetupApState = State->SetupApState;
+     Report->SetupEpCount = State->SetupEps.count;
+     Report->SetupEpReadyMask = State->SetupEps.ready_mask;
+diff --git a/drivers/AppleAopAudio/build-macos.sh b/drivers/AppleAopAudio/build-macos.sh
+index 0e7f9efd..d791e673 100755
+--- a/drivers/AppleAopAudio/build-macos.sh
++++ b/drivers/AppleAopAudio/build-macos.sh
+@@ -58,6 +58,7 @@ flags=(
+     /DACX_VERSION_MAJOR=1 /DACX_VERSION_MINOR=1
+     /DNTDDI_VERSION=0x0A000010 /D_WIN32_WINNT=0x0A00
+     /DNTASI_SPKSAFE_OUTPUT_AUTHORISED=1
++    ${=EXTRA_CFLAGS:-}
+ )
+ sources=(
+     "$driver/AppleAopAudioCore.c"
+diff --git a/drivers/AppleCpuFreqPep/AppleCpuFreqCore.c b/drivers/AppleCpuFreqPep/AppleCpuFreqCore.c
+index 3105f22a..caff0e47 100644
+--- a/drivers/AppleCpuFreqPep/AppleCpuFreqCore.c
++++ b/drivers/AppleCpuFreqPep/AppleCpuFreqCore.c
+@@ -870,11 +870,18 @@ static const APPLE_CPUFREQ_SOC_PROFILE kProfileT8132 = {
+             .Members = 6u,
+             .MinState = 1u,
+             .LowestNonlinearState = 2u,
++#ifdef J715_STATIC_T8132_NO_HVC
++            /* Fanless MacBook Air M4 (J715) without active SMC power limiter:
++             * cap ECPU at state 6 (2496 MHz) to avoid PMU OCP trips under
++             * combined all-core CPU + 10-core GPU load. */
++            .MaxState = 6u,
++#else
+             .MaxState = 8u,
++#endif
+             .SkipStateMask = 0u,
+             .StateTableLen = 9u,
+             .StateMhz = kT8132EcpuMhz,
+-            .ThermalMaxState = { 8u, 6u, 5u, 4u },
++            .ThermalMaxState = { 6u, 6u, 5u, 4u },
+         },
+         {
+             .Name = "PCPU0",
+@@ -885,11 +892,19 @@ static const APPLE_CPUFREQ_SOC_PROFILE kProfileT8132 = {
+             .Members = 4u,
+             .MinState = 1u,
+             .LowestNonlinearState = 2u,
++#ifdef J715_STATIC_T8132_NO_HVC
++            /* Fanless MacBook Air M4 (J715) without active SMC power limiter:
++             * states 19-20 (4416-4464 MHz) are 1-2 core boosts; all 4 P-cores
++             * at 4.46 GHz + 10 GPU cores at 1.47 GHz trips PMU overcurrent
++             * protection (hard power-off). Cap at state 14 (3876 MHz). */
++            .MaxState = 14u,
++#else
+             .MaxState = 20u,
++#endif
+             .SkipStateMask = 0u,
+             .StateTableLen = 21u,
+             .StateMhz = kT8132PcpuMhz,
+-            .ThermalMaxState = { 20u, 14u, 11u, 8u },
++            .ThermalMaxState = { 14u, 12u, 10u, 8u },
+         },
+     },
+     .Thermal = {
+diff --git a/drivers/AppleCpuFreqPep/AppleCpuFreqPep.c b/drivers/AppleCpuFreqPep/AppleCpuFreqPep.c
+index e4ee569f..f1ab5f6d 100644
+--- a/drivers/AppleCpuFreqPep/AppleCpuFreqPep.c
++++ b/drivers/AppleCpuFreqPep/AppleCpuFreqPep.c
+@@ -169,7 +169,7 @@ static const GUID kMaxPowerSavings = {
+ static ULONGLONG
+ QueryAuraHvCaps(VOID)
+ {
+-#if defined(_M_ARM64) && defined(__clang__)
++#if defined(_M_ARM64) && defined(__clang__) && !defined(J715_STATIC_T8132_NO_HVC)
+     register ULONGLONG x0 __asm__("x0") = HV_FB_SHADOW_CTL_MAGIC;
+     register ULONGLONG x1 __asm__("x1") = HV_FB_SHADOW_CTL_QUERY_CAPS;
+     __asm__ __volatile__("hvc #0" : "+r"(x0) : "r"(x1) : "memory");
+@@ -182,7 +182,7 @@ QueryAuraHvCaps(VOID)
+ static ULONGLONG
+ AuraStandbyCtl(ULONGLONG Op)
+ {
+-#if defined(_M_ARM64) && defined(__clang__)
++#if defined(_M_ARM64) && defined(__clang__) && !defined(J715_STATIC_T8132_NO_HVC)
+     register ULONGLONG x0 __asm__("x0") = HV_STANDBY_CTL_MAGIC;
+     register ULONGLONG x1 __asm__("x1") = Op;
+     __asm__ __volatile__("hvc #0" : "+r"(x0) : "r"(x1) : "memory");
+@@ -196,7 +196,7 @@ AuraStandbyCtl(ULONGLONG Op)
+ static ULONGLONG
+ AuraSleepCtl(ULONGLONG Op)
+ {
+-#if defined(_M_ARM64) && defined(__clang__)
++#if defined(_M_ARM64) && defined(__clang__) && !defined(J715_STATIC_T8132_NO_HVC)
+     register ULONGLONG x0 __asm__("x0") = HV_AURASLP_MAGIC;
+     register ULONGLONG x1 __asm__("x1") = Op;
+     __asm__ __volatile__("dsb sy\n\thvc #0" : "+r"(x0) : "r"(x1) : "memory");
+@@ -249,7 +249,7 @@ PlatformIdleLeave(VOID)
+ static VOID
+ ExecuteAuraDeepWfi(VOID)
+ {
+-#if defined(_M_ARM64) && defined(__clang__)
++#if defined(_M_ARM64) && defined(__clang__) && !defined(J715_STATIC_T8132_NO_HVC)
+     register ULONGLONG x0 __asm__("x0") = HV_DEEP_WFI_MAGIC;
+     register ULONGLONG x1 __asm__("x1") = HV_DEEP_WFI_ENTER;
+     __asm__ __volatile__("dsb sy\n\thvc #0" : "+r"(x0) : "r"(x1) : "memory");
+@@ -301,6 +301,11 @@ ReadAuraAdtPa(VOID)
+ static const APPLE_CPUFREQ_SOC_PROFILE *
+ DetectSocProfileFromAdt(VOID)
+ {
++#ifdef J715_STATIC_T8132_NO_HVC
++    if (!AppleCpuFreqResolveProfileFromAdt(0x8132u, NULL, 0u, &gResolvedProfile))
++        return AppleCpuFreqProfileForChipId(0x8132u);
++    return &gResolvedProfile.Profile;
++#else
+     PHYSICAL_ADDRESS pa;
+     const uint8_t *adt;
+     uint32_t chipId;
+@@ -332,6 +337,7 @@ DetectSocProfileFromAdt(VOID)
+     if (!resolved)
+         return NULL;
+     return &gResolvedProfile.Profile;
++#endif
+ }
+ 
+ typedef struct _LPM_ADT_QUERY {
+@@ -370,14 +376,17 @@ LpmAdtCallback(const char *const *Path, const uint32_t *PathLen, uint32_t Depth,
+ static VOID
+ ReadLowPowerParamsFromAdt(ULONG *OutMhz, ULONG *OutTargetMw)
+ {
++    *OutMhz = 0u;
++    *OutTargetMw = 0u;
++#ifdef J715_STATIC_T8132_NO_HVC
++    return;
++#else
+     PHYSICAL_ADDRESS pa;
+     const uint8_t *adt;
+     uint32_t bytes;
+     LPM_ADT_QUERY q;
+ 
+     RtlZeroMemory(&q, sizeof(q));
+-    *OutMhz = 0u;
+-    *OutTargetMw = 0u;
+     bytes = AppleAdtMapBytesForChip(gProfile->ChipId);
+     {
+         uint64_t adtPa = ReadAuraAdtPa();
+@@ -392,6 +401,7 @@ ReadLowPowerParamsFromAdt(ULONG *OutMhz, ULONG *OutTargetMw)
+         *OutMhz = (ULONG)q.Mhz;
+     if (q.TargetMw >= 1000u && q.TargetMw <= 100000u)
+         *OutTargetMw = (ULONG)q.TargetMw;
++#endif
+ }
+ 
+ static ULONGLONG
+diff --git a/drivers/AppleDisplay/AppleDisplayDirectCore.c b/drivers/AppleDisplay/AppleDisplayDirectCore.c
+index 4f36ee2e..e95cb71c 100644
+--- a/drivers/AppleDisplay/AppleDisplayDirectCore.c
++++ b/drivers/AppleDisplay/AppleDisplayDirectCore.c
+@@ -322,6 +322,57 @@ const struct asi_dcp_board_config asi_dcp_board_j804 = {
+     .postoffice_mbox_length = ASI_J804_POSTOFFICE_MBOX_LENGTH,
+ };
+ 
++const struct asi_dcp_board_config asi_dcp_board_j715 = {
++    .board_id = ASI_DCP_BOARD_J715,
++    .proto = ASI_DCP_PROTO_V27_2,
++    .windows = {
++        [ASI_DIRECT_DISP_0] = {ASI_J715_DISP_0_BASE, ASI_J715_DISP_0_LENGTH},
++        [ASI_DIRECT_DISP_1] = {ASI_J715_DISP_1_BASE, ASI_J715_DISP_1_LENGTH},
++        [ASI_DIRECT_DISP0_DART] = {ASI_J715_DISP0_DART_BASE,
++                                   ASI_J715_DISP0_DART_LENGTH},
++        [ASI_DIRECT_DCP_DART] = {ASI_J715_DCP_DART_BASE, ASI_J715_DCP_DART_LENGTH},
++        [ASI_DIRECT_DISP_2] = {ASI_J715_DISP_2_BASE, ASI_J715_DISP_2_LENGTH},
++        [ASI_DIRECT_DISP_3] = {ASI_J715_DISP_3_BASE, ASI_J715_DISP_3_LENGTH},
++        [ASI_DIRECT_DISP_4] = {ASI_J715_DISP_4_BASE, ASI_J715_DISP_4_LENGTH},
++    },
++    .asc_offset = ASI_J715_ASC_OFFSET,
++    .mailbox_offset = ASI_J715_MAILBOX_OFFSET,
++    .sid_dcp = ASI_J715_DCP_SID,
++    .sid_piodma = ASI_J715_PIODMA_SID,
++    .sid_scanout = ASI_J715_SCANOUT_SID,
++    .require_range_inv = 1u,
++    .dva_base = ASI_J715_DVA_BASE,
++    .arena_base = ASI_J715_ARENA_BASE,
++    .arena_length = ASI_J715_ARENA_LENGTH,
++    .d411_regs = {
++        {ASI_J715_DISP_0_BASE, ASI_J715_DISP_0_LENGTH},
++        {ASI_J715_DISP_1_BASE, ASI_J715_DISP_1_LENGTH},
++        {ASI_J715_DISP_2_BASE, ASI_J715_DISP_2_LENGTH},
++        {ASI_J715_DISP_3_BASE, ASI_J715_DISP_3_LENGTH},
++        {ASI_J715_DISP_4_BASE, ASI_J715_DISP_4_LENGTH},
++        {0u, 0u},
++        {0u, 0u},
++    },
++    .d411_reg_count = 5u,
++    .bw_scratch_addr = 0u,
++    .bw_doorbell_addr = 0u,
++    .clocks_hz = {UINT64_C(24000000), 0u},
++    .clock_count = 1u,
++    .primary_slot = 2u,
++    .cursor_slot = 3u,
++    .panel_width = 2880u,
++    .panel_height = 1864u,
++    .panel_stride = 11520u,
++    .panel_width_mm = 326u,
++    .panel_height_mm = 211u,
++    .panel_max_nits = 500u,
++    .panel_peak_nits = 500u,
++    .edr_ceiling_x1000 = 1000u,
++    .preferred_refresh_hz = 60u,
++    .crashlog_iova = 0u,
++    .crashlog_size = 0u,
++};
++
+ const struct asi_dcp_board_config *asi_dcp_board_lookup(uint32_t board_id)
+ {
+     if (board_id == ASI_DCP_BOARD_J813)
+@@ -336,6 +387,8 @@ const struct asi_dcp_board_config *asi_dcp_board_lookup(uint32_t board_id)
+         return &asi_dcp_board_j313;
+     if (board_id == ASI_DCP_BOARD_J804)
+         return &asi_dcp_board_j804;
++    if (board_id == ASI_DCP_BOARD_J715)
++        return &asi_dcp_board_j715;
+     return NULL;
+ }
+ 
+@@ -360,6 +413,9 @@ const struct asi_dcp_board_config *asi_dcp_board_detect_from_windows(
+     if (asi_direct_resources_validate_ex(&asi_dcp_board_j804, memory,
+                                        memory_count, 0, tmp) == ASI_DIRECT_OK)
+         return &asi_dcp_board_j804;
++    if (asi_direct_resources_validate_ex(&asi_dcp_board_j715, memory,
++                                       memory_count, 0, tmp) == ASI_DIRECT_OK)
++        return &asi_dcp_board_j715;
+     return NULL;
+ }
+ 
+diff --git a/drivers/AppleDisplay/AppleDisplayDirectCore.h b/drivers/AppleDisplay/AppleDisplayDirectCore.h
+index 232f621a..ad233cfc 100644
+--- a/drivers/AppleDisplay/AppleDisplayDirectCore.h
++++ b/drivers/AppleDisplay/AppleDisplayDirectCore.h
+@@ -30,6 +30,7 @@ enum asi_dcp_board_id {
+     ASI_DCP_BOARD_J313 = 3,
+     ASI_DCP_BOARD_J514S = 4,
+     ASI_DCP_BOARD_J804 = 5,
++    ASI_DCP_BOARD_J715 = 6,
+ };
+ 
+ enum asi_dcp_proto_kind {
+@@ -342,12 +343,37 @@ struct asi_dcp_board_config {
+     uint32_t postoffice_mbox_length;
+ };
+ 
++/* J715 (MacBook Air 15-inch M4, T8132) Direct DCP windows from live macOS ADT */
++#define ASI_J715_DISP_0_BASE UINT64_C(0x308000000)
++#define ASI_J715_DISP_0_LENGTH UINT64_C(0xc20000)
++#define ASI_J715_DISP_1_BASE UINT64_C(0x30a240000)
++#define ASI_J715_DISP_1_LENGTH UINT64_C(0x10000)
++#define ASI_J715_DISP0_DART_BASE UINT64_C(0x30a300000)
++#define ASI_J715_DISP0_DART_LENGTH UINT64_C(0xc000)
++#define ASI_J715_DCP_DART_BASE UINT64_C(0x30a340000)
++#define ASI_J715_DCP_DART_LENGTH UINT64_C(0x20000)
++#define ASI_J715_DISP_2_BASE UINT64_C(0x30a3a8000)
++#define ASI_J715_DISP_2_LENGTH UINT64_C(0x4000)
++#define ASI_J715_DISP_3_BASE UINT64_C(0x30a800000)
++#define ASI_J715_DISP_3_LENGTH UINT64_C(0x800000)
++#define ASI_J715_DISP_4_BASE UINT64_C(0x382800000)
++#define ASI_J715_DISP_4_LENGTH UINT64_C(0xbc000)
++#define ASI_J715_ASC_OFFSET UINT32_C(0x600000)
++#define ASI_J715_MAILBOX_OFFSET UINT32_C(0x608000)
++#define ASI_J715_SCANOUT_SID 0u
++#define ASI_J715_PIODMA_SID 16u
++#define ASI_J715_DCP_SID 23u
++#define ASI_J715_DVA_BASE UINT64_C(0x10000000000)
++#define ASI_J715_ARENA_BASE UINT64_C(0x10010000000)
++#define ASI_J715_ARENA_LENGTH UINT64_C(0x10000000)
++
+ extern const struct asi_dcp_board_config asi_dcp_board_j813;
+ extern const struct asi_dcp_board_config asi_dcp_board_j815;
+ extern const struct asi_dcp_board_config asi_dcp_board_j516c;
+ extern const struct asi_dcp_board_config asi_dcp_board_j514s;
+ extern const struct asi_dcp_board_config asi_dcp_board_j313;
+ extern const struct asi_dcp_board_config asi_dcp_board_j804;
++extern const struct asi_dcp_board_config asi_dcp_board_j715;
+ 
+ const struct asi_dcp_board_config *asi_dcp_board_lookup(uint32_t board_id);
+ const struct asi_dcp_board_config *asi_dcp_board_detect_from_windows(
+diff --git a/umd/compat/tritonDxgi.c b/umd/compat/tritonDxgi.c
+index f2e5bcfd..fe183461 100644
+--- a/umd/compat/tritonDxgi.c
++++ b/umd/compat/tritonDxgi.c
+@@ -926,6 +926,17 @@ tritonDxgiRotateResourceIdentities(
+     return S_OK;
+ }
+ 
++static BOOL
++tritonIsBgra32Family(DXGI_FORMAT fmt)
++{
++    return fmt == DXGI_FORMAT_B8G8R8A8_UNORM ||
++           fmt == DXGI_FORMAT_B8G8R8X8_UNORM ||
++           fmt == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB ||
++           fmt == DXGI_FORMAT_B8G8R8X8_UNORM_SRGB ||
++           fmt == DXGI_FORMAT_B8G8R8A8_TYPELESS ||
++           fmt == DXGI_FORMAT_B8G8R8X8_TYPELESS;
++}
++
+ static HRESULT
+ tritonDxgiBltCommon(DXGI_DDI_HDEVICE hDevice,
+                     DXGI_DDI_HRESOURCE hDst, UINT dstSubresource,
+@@ -942,7 +953,9 @@ tritonDxgiBltCommon(DXGI_DDI_HDEVICE hDevice,
+     if (pD == NULL || dst == NULL || src == NULL ||
+         dst->pResource == NULL || src->pResource == NULL)
+         return E_INVALIDARG;
+-    if (rotate != DXGI_DDI_MODE_ROTATION_IDENTITY || flags.Convert || flags.Stretch)
++    if (rotate != DXGI_DDI_MODE_ROTATION_IDENTITY || flags.Stretch)
++        return DXGI_ERROR_UNSUPPORTED;
++    if (flags.Convert && !(tritonIsBgra32Family(src->Format) && tritonIsBgra32Family(dst->Format)))
+         return DXGI_ERROR_UNSUPPORTED;
+     if (flags.Resolve) {
+         ID3D11DeviceContext1_ResolveSubresource(pD->pCtx1, dst->pResource,
+@@ -966,8 +979,12 @@ tritonDxgiBltCommon(DXGI_DDI_HDEVICE hDevice,
+             dstSubresource, dstLeft, dstTop, 0, src->pResource, srcSubresource,
+             &box);
+     }
+-    if (flags.Present)
++    if (dst->IsShared && !dst->CreatedAsPrimary) {
++        if (tritonDeviceFlushAndWait(pD) == DXGI_ERROR_UNSUPPORTED)
++            ID3D11DeviceContext1_Flush(pD->pCtx1);
++    } else if (flags.Present) {
+         ID3D11DeviceContext1_Flush(pD->pCtx1);
++    }
+     return S_OK;
+ }
+ 
+@@ -1087,6 +1104,9 @@ tritonDxgiPresent1(DXGI_DDI_ARG_PRESENT1 *args)
+     if (args == NULL || args->SurfacesToPresent == 0 ||
+         args->phSurfacesToPresent == NULL)
+         return E_INVALIDARG;
++    /* pDXGIContext is single-use per Present1 call; calling pfnPresentCb twice
++     * with the same pDXGIContext breaks Present1(surfaces=2) callers like
++     * taskmgr.exe, StartMenuExperienceHost.exe, and SnippingTool.exe. */
+     return tritonSubmitPresent(
+         (PTRITON_DEVICE)(uintptr_t)args->hDevice,
+         (PTRITON_RESOURCE)(uintptr_t)args->phSurfacesToPresent[0].hSurface,
+diff --git a/umd/compat/tritonFirstDraw.c b/umd/compat/tritonFirstDraw.c
+index f20fb1d7..e1e4be87 100644
+--- a/umd/compat/tritonFirstDraw.c
++++ b/umd/compat/tritonFirstDraw.c
+@@ -17,6 +17,7 @@
+ #include "tritonFirstDraw.h"
+ 
+ static const WCHAR *const g_fd_device_keys[] = {
++    L"SYSTEM\\CurrentControlSet\\Enum\\ACPI\\AURA8132\\0",
+     L"SYSTEM\\CurrentControlSet\\Enum\\ACPI\\AURA6030\\0",
+     L"SYSTEM\\CurrentControlSet\\Enum\\ACPI\\AURA6031\\0",
+     L"SYSTEM\\CurrentControlSet\\Enum\\ACPI\\AURA8171\\0",
+diff --git a/umd/compat/tritonResource.c b/umd/compat/tritonResource.c
+index 27d9fd2c..77e7bd7a 100644
+--- a/umd/compat/tritonResource.c
++++ b/umd/compat/tritonResource.c
+@@ -2355,6 +2355,8 @@ tritonResourceMap(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE hResource,
+         return;
+     if (tritonCheckDeviceRemoved(pD))
+         return;
++    if (map == D3D10_DDI_MAP_READ && !(flags & D3D10_DDI_MAP_FLAG_DONOTWAIT))
++        ID3D11DeviceContext1_Flush(pD->pCtx1);
+     hr = ID3D11DeviceContext1_Map(pD->pCtx1, r->pResource, subresource,
+                                   (D3D11_MAP)map, mapFlags, &m);
+     if (FAILED(hr)) {
+@@ -2412,6 +2414,15 @@ tritonResourceIsStagingBusy(D3D10DDI_HDEVICE hDevice,
+     return TRUE;
+ }
+ 
++static void
++tritonSyncSharedDst(PTRITON_DEVICE pD, PTRITON_RESOURCE dst)
++{
++    if (pD == NULL || dst == NULL || !dst->IsShared || dst->CreatedAsPrimary)
++        return;
++    if (tritonDeviceFlushAndWait(pD) == DXGI_ERROR_UNSUPPORTED)
++        ID3D11DeviceContext1_Flush(pD->pCtx1);
++}
++
+ void APIENTRY
+ tritonResourceUpdateSubresourceUP(D3D10DDI_HDEVICE hDevice,
+     D3D10DDI_HRESOURCE hResource, UINT subresource, const D3D10_DDI_BOX *box,
+@@ -2421,9 +2432,11 @@ tritonResourceUpdateSubresourceUP(D3D10DDI_HDEVICE hDevice,
+     TRITON_DDI_PROGRESS();
+     PTRITON_DEVICE pD = (PTRITON_DEVICE)hDevice.pDrvPrivate;
+     PTRITON_RESOURCE r = (PTRITON_RESOURCE)hResource.pDrvPrivate;
+-    if (pD != NULL && r != NULL && r->pResource != NULL)
++    if (pD != NULL && r != NULL && r->pResource != NULL) {
+         ID3D11DeviceContext1_UpdateSubresource(pD->pCtx1, r->pResource,
+             subresource, (const D3D11_BOX *)box, source, rowPitch, depthPitch);
++        tritonSyncSharedDst(pD, r);
++    }
+ }
+ 
+ void APIENTRY
+@@ -2435,10 +2448,12 @@ tritonResourceUpdateSubresourceUP_11_1(D3D10DDI_HDEVICE hDevice,
+     TRITON_DDI_PROGRESS();
+     PTRITON_DEVICE pD = (PTRITON_DEVICE)hDevice.pDrvPrivate;
+     PTRITON_RESOURCE r = (PTRITON_RESOURCE)hResource.pDrvPrivate;
+-    if (pD != NULL && r != NULL && r->pResource != NULL)
++    if (pD != NULL && r != NULL && r->pResource != NULL) {
+         ID3D11DeviceContext1_UpdateSubresource1(pD->pCtx1, r->pResource,
+             subresource, (const D3D11_BOX *)box, source, rowPitch, depthPitch,
+             flags);
++        tritonSyncSharedDst(pD, r);
++    }
+ }
+ 
+ void APIENTRY
+@@ -2454,8 +2469,10 @@ tritonResourceCopy(D3D10DDI_HDEVICE hDevice, D3D10DDI_HRESOURCE hDst,
+     FD_FIRST_DETAIL("copy: first CopyResource dst=%u %ux%u p%u s%u src=%u %ux%u "
+                     "p%u s%u", FD_RID(dst), FD_RID(src));
+     if (pD != NULL && dst != NULL && src != NULL &&
+-        dst->pResource != NULL && src->pResource != NULL)
++        dst->pResource != NULL && src->pResource != NULL) {
+         ID3D11DeviceContext1_CopyResource(pD->pCtx1, dst->pResource, src->pResource);
++        tritonSyncSharedDst(pD, dst);
++    }
+ }
+ 
+ void APIENTRY
+@@ -2472,10 +2489,12 @@ tritonResourceCopyRegion(D3D10DDI_HDEVICE hDevice,
+     FD_FIRST_DETAIL("copy: first CopySubresourceRegion dst=%u %ux%u p%u s%u src=%u %ux%u "
+                     "p%u s%u", FD_RID(dst), FD_RID(src));
+     if (pD != NULL && dst != NULL && src != NULL &&
+-        dst->pResource != NULL && src->pResource != NULL)
++        dst->pResource != NULL && src->pResource != NULL) {
+         ID3D11DeviceContext1_CopySubresourceRegion(pD->pCtx1, dst->pResource,
+             dstSubresource, x, y, z, src->pResource, srcSubresource,
+             (const D3D11_BOX *)box);
++        tritonSyncSharedDst(pD, dst);
++    }
+ }
+ 
+ void APIENTRY
+@@ -2493,10 +2512,12 @@ tritonResourceCopyRegion_11_1(D3D10DDI_HDEVICE hDevice,
+     FD_FIRST_DETAIL("copy: first CopySubresourceRegion1 dst=%u %ux%u p%u s%u src=%u %ux%u "
+                     "p%u s%u", FD_RID(dst), FD_RID(src));
+     if (pD != NULL && dst != NULL && src != NULL &&
+-        dst->pResource != NULL && src->pResource != NULL)
++        dst->pResource != NULL && src->pResource != NULL) {
+         ID3D11DeviceContext1_CopySubresourceRegion1(pD->pCtx1, dst->pResource,
+             dstSubresource, x, y, z, src->pResource, srcSubresource,
+             (const D3D11_BOX *)box, flags);
++        tritonSyncSharedDst(pD, dst);
++    }
+ }
+ 
+ void APIENTRY
+diff --git a/umd/tools/staticize-wdk-c-constants.py b/umd/tools/staticize-wdk-c-constants.py
+index ba82ea91..b1d5f1fe 100644
+--- a/umd/tools/staticize-wdk-c-constants.py
++++ b/umd/tools/staticize-wdk-c-constants.py
+@@ -36,7 +36,8 @@ def main() -> int:
+     if count != 201:
+         print(f"expected 201 WDK constants, found {count}; header pin changed", file=sys.stderr)
+         return 3
+-    path.write_text(rewritten, encoding="utf-8", newline="")
++    with path.open("w", encoding="utf-8", newline="") as fh:
++        fh.write(rewritten)
+     return 0
+ 
+ 
+diff --git a/umd/vendor/triton/triton.h b/umd/vendor/triton/triton.h
+index 157e5010..8b897c5a 100644
+--- a/umd/vendor/triton/triton.h
++++ b/umd/vendor/triton/triton.h
+@@ -191,8 +191,11 @@ typedef struct TRITON_DEVICE {
+     ID3D11Buffer                   *pBlitCB;
+     BOOL                            blitInitFailed;
+     UINT                            GpuGeneration;
++    volatile LONG                   sharedRtvDirty;
+ } TRITON_DEVICE, *PTRITON_DEVICE;
+ 
++HRESULT tritonDeviceFlushAndWait(PTRITON_DEVICE pD);
++
+ /* Present GPU-done gate timing.  DestroyDevice's drain must outlast the gate's
+  * own worst case, so both are derived from these.
+  *
+diff --git a/umd/vendor/triton/tritonQuery.c b/umd/vendor/triton/tritonQuery.c
+index f39a2da9..16405eb0 100644
+--- a/umd/vendor/triton/tritonQuery.c
++++ b/umd/vendor/triton/tritonQuery.c
+@@ -480,8 +480,13 @@ tritonDiscard(D3D10DDI_HDEVICE hDevice, D3D11DDI_HANDLETYPE HandleType,
+     TRITON_DDI_PROGRESS();
+     PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
+     if (!pD || !hResourceOrView) return;
+-    /* D3D11.1 DiscardView/Resource ignore the rect array. */
+-    (void)pRects; (void)NumRects;
++    /* D3D11.1 DiscardView1 / Discard with NumRects > 0 must preserve pixels
++     * outside pRects. Calling DiscardView (whole-view) when NumRects > 0
++     * bypasses DXVK's partial-rect guard (d3d11_context.cpp) and wipes
++     * retained UI regions (WinUI 3 / Direct2D / Explorer). Discard is an
++     * optional optimization hint, so skip it when partial rects are given. */
++    if (NumRects != 0u && pRects != NULL)
++        return;
+     if (HandleType == D3D10DDI_HT_RESOURCE) {
+         PTRITON_RESOURCE r = (PTRITON_RESOURCE)(hResourceOrView);
+         if (r && r->pResource)
+diff --git a/umd/vendor/triton/tritonView.c b/umd/vendor/triton/tritonView.c
+index 823a7839..bc9625ed 100644
+--- a/umd/vendor/triton/tritonView.c
++++ b/umd/vendor/triton/tritonView.c
+@@ -736,7 +736,12 @@ tritonFlush(D3D10DDI_HDEVICE hDevice)
+     FD_COUNT(FD_C_FLUSH);
+     PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
+     if (!pD || !pD->pCtx1) return;
+-    ID3D11DeviceContext1_Flush(pD->pCtx1);
++    if (InterlockedExchange(&pD->sharedRtvDirty, 0) != 0) {
++        if (tritonDeviceFlushAndWait(pD) == DXGI_ERROR_UNSUPPORTED)
++            ID3D11DeviceContext1_Flush(pD->pCtx1);
++    } else {
++        ID3D11DeviceContext1_Flush(pD->pCtx1);
++    }
+     (void)tritonCheckDeviceRemoved(pD);
+ }
+ 
+@@ -749,7 +754,12 @@ tritonFlush11_1(D3D10DDI_HDEVICE hDevice, UINT FlushFlags)
+     (void)FlushFlags;
+     PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
+     if (!pD || !pD->pCtx1) return FALSE;
+-    ID3D11DeviceContext1_Flush(pD->pCtx1);
++    if (InterlockedExchange(&pD->sharedRtvDirty, 0) != 0) {
++        if (tritonDeviceFlushAndWait(pD) == DXGI_ERROR_UNSUPPORTED)
++            ID3D11DeviceContext1_Flush(pD->pCtx1);
++    } else {
++        ID3D11DeviceContext1_Flush(pD->pCtx1);
++    }
+     if (tritonCheckDeviceRemoved(pD))
+         return FALSE;
+     return TRUE;
+@@ -794,6 +804,8 @@ tritonSetRenderTargets(D3D10DDI_HDEVICE hDevice,
+             ? (PTRITON_RTVIEW)(phRTVs[i].pDrvPrivate)
+             : NULL;
+         aRTV[i] = v ? v->pRTV : NULL;
++        if (v && v->pResource && v->pResource->IsShared && !v->pResource->CreatedAsPrimary)
++            InterlockedExchange(&pD->sharedRtvDirty, 1);
+     }
+ 
+     PTRITON_DSVIEW dsv = (PTRITON_DSVIEW)(hDSV.pDrvPrivate);
+@@ -1566,7 +1578,12 @@ tritonFlush_WDDM2_0(D3D10DDI_HDEVICE hDevice, UINT ContextType, UINT FlushFlags)
+     PTRITON_DEVICE pD = (PTRITON_DEVICE)(hDevice.pDrvPrivate);
+     if (!pD) return FALSE;
+     if (pD->pCtx3) {
+-        ID3D11DeviceContext3_Flush1(pD->pCtx3, tritonContextFlagToEnum(ContextType), NULL);
++        if (InterlockedExchange(&pD->sharedRtvDirty, 0) != 0) {
++            if (tritonDeviceFlushAndWait(pD) == DXGI_ERROR_UNSUPPORTED)
++                ID3D11DeviceContext3_Flush1(pD->pCtx3, tritonContextFlagToEnum(ContextType), NULL);
++        } else {
++            ID3D11DeviceContext3_Flush1(pD->pCtx3, tritonContextFlagToEnum(ContextType), NULL);
++        }
+         if (tritonCheckDeviceRemoved(pD))
+             return FALSE;
+         return TRUE;

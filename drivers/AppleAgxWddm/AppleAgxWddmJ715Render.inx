@@ -1,0 +1,94 @@
+; SPDX-License-Identifier: MIT
+; AppleAgxWddmJ715Render.inx - J715 (T8132, Apple M4, G16G HAL200) WDDM + UMD stack.
+; Built from upstream aurora-silicon/Glass origin/unified-windows (67e1a590) with
+; official T8132 HAL200 + macOS 27.3 (26C60) GPU support.
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = Display
+ClassGuid   = {4d36e968-e325-11ce-bfc1-08002be10318}
+Provider    = %ProviderString%
+DriverVer   = 12/15/2026,0.8.0.0
+CatalogFile = AppleAgxWddm.cat
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %DiskName%,,,""
+
+[SourceDisksFiles]
+AppleAgxWddm.sys      = 1,,
+AuroraD3D11Triton.dll = 1,,
+dxvk_d3d11.dll        = 1,,
+dxvk_dxgi.dll         = 1,,
+vulkan_asahi.dll      = 1,,
+asahi_d3dkmt_icd.json = 1,,
+
+[Manufacturer]
+%StdMfg% = Standard,NT$ARCH$.10.0...26100
+
+[Standard.NT$ARCH$.10.0...26100]
+%AppleAgxWddm.J715RenderDesc% = AppleAgxWddm_J715Render_Device, ACPI\AURA8132
+
+[AppleAgxWddm_J715Render_Device.NT]
+FeatureScore = D6
+CopyFiles    = AppleAgxWddm_Driver, AppleAgxWddm_UMD
+AddReg       = AppleAgxWddm_J715Render_Settings, AppleAgxWddm_VulkanIcd
+
+[AppleAgxWddm_J715Render_Device.NT.Services]
+AddService = AppleAgxWddm, 0x00000002, AppleAgxWddm_Service_Inst
+
+[AppleAgxWddm_J715Render_Device.NT.HW]
+AddReg = AppleAgxWddm_Security_AddReg
+
+[AppleAgxWddm_Driver]
+AppleAgxWddm.sys
+
+[AppleAgxWddm_UMD]
+AuroraD3D11Triton.dll,,,0
+dxvk_d3d11.dll,,,0
+dxvk_dxgi.dll,,,0
+vulkan_asahi.dll,,,0
+asahi_d3dkmt_icd.json,,,0
+
+[AppleAgxWddm_J715Render_Settings]
+HKR,, AgxwStartMode, %REG_DWORD%, 0x47313752
+HKR,, AgxwDiagnosticHardwareProfile, %REG_DWORD%, 12
+HKR,, AgxwRenderArm, %REG_DWORD%, 0x47313752
+HKR,, AgxwUmaDedicatedVramMb, %REG_DWORD%, 0
+HKR,, AgxwFirstDrawAll, %REG_DWORD%, 0x4631334A
+HKR,, AgxwFirstDrawUmd, %REG_DWORD%, 0x4631334A
+HKR,, AgxwFirstDrawLog, %REG_SZ%, "C:\g16test\triton-firstdraw.log"
+HKR,, InstalledDisplayDrivers, %REG_MULTI_SZ%, AgxwNoUmd,AuroraD3D11Triton,AuroraD3D11Triton,AgxwNoUmd
+HKR,, UserModeDriverName, %REG_MULTI_SZ%, AgxwNoUmd.dll,"%13%\AuroraD3D11Triton.dll","%13%\AuroraD3D11Triton.dll",AgxwNoUmd.dll
+HKR,, VulkanDriverName, %REG_SZ%, "%13%\asahi_d3dkmt_icd.json"
+HKR,, HardwareInformation.AdapterString, %REG_SZ%, "Apple M4 G16G"
+HKR,, HardwareInformation.ChipType, %REG_SZ%, "Apple M4 G16G"
+HKR,, HardwareInformation.DacType, %REG_SZ%, "Integrated RAMDAC"
+HKR,, HardwareInformation.BiosString, %REG_SZ%, "Aurora Mu UEFI"
+
+[AppleAgxWddm_VulkanIcd]
+HKLM,"SOFTWARE\Khronos\Vulkan\Drivers","%13%\asahi_d3dkmt_icd.json",%REG_DWORD%,0
+
+[AppleAgxWddm_Service_Inst]
+DisplayName   = %AppleAgxWddm.SVCDESC%
+ServiceType   = 1 ; SERVICE_KERNEL_DRIVER
+StartType     = 3 ; SERVICE_DEMAND_START -- never boot-critical
+ErrorControl  = 1 ; SERVICE_ERROR_NORMAL
+ServiceBinary = %13%\AppleAgxWddm.sys
+
+[AppleAgxWddm_Security_AddReg]
+HKR,,Security,,"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)(A;;GRGW;;;AC)"
+
+[Strings]
+ProviderString              = "Aurora Silicon"
+StdMfg                      = "Aurora Silicon"
+DiskName                    = "Aurora Silicon AGX WDDM Installation Disk"
+AppleAgxWddm.J715RenderDesc = "Apple M4 G16G"
+AppleAgxWddm.SVCDESC        = "Apple AGX/DCP Full WDDM Miniport"
+
+REG_DWORD    = 0x00010001
+REG_SZ       = 0x00000000
+REG_MULTI_SZ = 0x00010000

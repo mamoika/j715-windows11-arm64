@@ -1,0 +1,97 @@
+# SPDX-License-Identifier: MIT
+name: Build ARM64 Drivers & Packages
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      test_sign:
+        description: 'Test-sign CI artifacts with an ephemeral self-signed certificate'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build-arm64-drivers:
+    name: Build & Package ARM64 Drivers (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: windows-x64-cross-arm64
+            os: windows-latest
+            toolchain: clang-cl
+          - label: windows-11-arm64-native
+            os: windows-11-arm
+            toolchain: clang-cl
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Ninja, LLVM, and Windows 11 WDK (10.0.26100)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) {
+            winget install --id Ninja-build.Ninja --exact --silent --accept-package-agreements --accept-source-agreements
+          }
+          if (-not (Get-Command clang-cl -ErrorAction SilentlyContinue)) {
+            winget install --id LLVM.LLVM --exact --silent --accept-package-agreements --accept-source-agreements
+          }
+          $wdkHeader = 'C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\km\wdm.h'
+          if (-not (Test-Path $wdkHeader)) {
+            winget install --id Microsoft.WindowsSDK.10.0.26100 --exact --silent --accept-package-agreements --accept-source-agreements
+            winget install --id Microsoft.WindowsWDK.10.0.26100 --exact --silent --accept-package-agreements --accept-source-agreements
+          }
+
+      - name: Build all 15 J715 ARM64 kernel drivers
+        shell: pwsh
+        run: |
+          .\scripts\windows\Build-Drivers.ps1 -Toolchain ${{ matrix.toolchain }}
+
+      - name: Verify ARM64 PE machine header (0xAA64) on all .sys binaries
+        shell: pwsh
+        run: |
+          $sysFiles = Get-ChildItem "build\arm64-${{ matrix.toolchain }}\drivers" -Recurse -Filter '*.sys'
+          if ($sysFiles.Count -lt 15) {
+            throw "Expected at least 15 compiled .sys drivers, found $($sysFiles.Count)"
+          }
+          foreach ($f in $sysFiles) {
+            $bytes = [System.IO.File]::ReadAllBytes($f.FullName)
+            $peOffset = [BitConverter]::ToInt32($bytes, 0x3C)
+            $machine  = [BitConverter]::ToUInt16($bytes, $peOffset + 4)
+            if ($machine -ne 0xAA64) {
+              throw "$($f.Name) has PE machine 0x$($machine.ToString('X4')), expected 0xAA64 (ARM64)"
+            }
+            Write-Host ("[PE OK] {0,-30} Machine=0x{1:X4} (ARM64)" -f $f.Name, $machine)
+          }
+
+      - name: Package INF/SYS/CAT bundles
+        shell: pwsh
+        run: |
+          $ver = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { "ci-$($env:GITHUB_RUN_NUMBER)" }
+          $args = @('-BuildDir', "build\arm64-${{ matrix.toolchain }}", '-Version', $ver)
+          if ('${{ inputs.test_sign }}' -eq 'true') {
+            $args += '-TestSign'
+          }
+          .\scripts\windows\Package-Drivers.ps1 @args
+
+      - name: Upload driver package artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: j715-arm64-drivers-${{ matrix.label }}
+          path: packages/
+          retention-days: 14
