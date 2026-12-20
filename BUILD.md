@@ -124,7 +124,28 @@ This runs:
 
 ---
 
-## 6. Components Not Natively Buildable on Windows
+## 6. Cross-Compiling Windows ARM64 Drivers on macOS and Linux
+
+You can also cross-compile all 15 Windows 11 ARM64 kernel drivers (`.sys` + `.inf`) on **macOS** or **Linux** using LLVM (`clang-cl` >= 22 + `lld-link`), CMake, Ninja, and Microsoft's official WDK/SDK NuGet packages:
+
+```bash
+# macOS prerequisites:
+brew install llvm lld ninja cmake
+
+# Linux prerequisites (Ubuntu/Debian — use LLVM >= 22 from apt.llvm.org):
+# sudo apt-get install ninja-build cmake python3 unzip curl clang-22 lld-22
+
+# 1. Download & extract Microsoft WDK + SDK NuGet packages into gitignored .wdk-cache/
+./scripts/unix/setup-wdk.sh
+
+# 2. Cross-compile all 15 ARM64 drivers (or pass a single driver target name)
+./scripts/unix/build-drivers.sh
+./scripts/unix/build-drivers.sh AppleAopAudio
+```
+
+---
+
+## 7. Components Not Natively Buildable on Windows
 
 While **all 15 Windows kernel drivers, host tests, and user-mode GPU components build on Windows**, two low-level pre-OS components cannot currently build natively in PowerShell/MSVC without WSL2, Linux, or macOS:
 

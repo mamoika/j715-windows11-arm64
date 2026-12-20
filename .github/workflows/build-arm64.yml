@@ -41,15 +41,26 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Install Ninja, LLVM, and Windows 11 WDK (10.0.26100)
+      - name: Install Ninja, LLVM (>= 22), and Windows 11 WDK (10.0.26100)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) {
             winget install --id Ninja-build.Ninja --exact --silent --accept-package-agreements --accept-source-agreements
           }
-          if (-not (Get-Command clang-cl -ErrorAction SilentlyContinue)) {
-            winget install --id LLVM.LLVM --exact --silent --accept-package-agreements --accept-source-agreements
+          $needLlvm = $true
+          $clangCmd = Get-Command clang-cl -ErrorAction SilentlyContinue
+          if ($clangCmd) {
+            $verLine = (& clang-cl --version | Select-Object -First 1)
+            if ($verLine -match 'version\s+(\d+)\.') {
+              $major = [int]$Matches[1]
+              Write-Host "Detected clang-cl major version: $major"
+              if ($major -ge 22) { $needLlvm = $false }
+            }
+          }
+          if ($needLlvm) {
+            Write-Host "Installing/upgrading LLVM (>= 22) for ARM64 __sys intrinsic support..."
+            winget install --id LLVM.LLVM --exact --force --silent --accept-package-agreements --accept-source-agreements
           }
           $wdkHeader = 'C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\km\wdm.h'
           if (-not (Test-Path $wdkHeader)) {
@@ -98,3 +109,19 @@ jobs:
           name: j715-arm64-drivers-${{ matrix.label }}
           path: packages/
           retention-days: 14
+
+  cross-arm64-macos:
+    name: Cross-Build ARM64 Drivers (macos-latest)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install LLVM, LLD, Ninja, and CMake
+        run: brew install llvm lld ninja cmake
+
+      - name: Download & extract Microsoft WDK/SDK NuGet packages
+        run: ./scripts/unix/setup-wdk.sh
+
+      - name: Cross-build & PE-verify all 15 J715 ARM64 drivers
+        run: ./scripts/unix/build-drivers.sh

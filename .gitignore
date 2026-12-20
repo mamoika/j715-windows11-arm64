@@ -1,4 +1,5 @@
-# Build outputs
+# Build outputs & local WDK cache
+.wdk-cache/
 build/
 out/
 dist/
