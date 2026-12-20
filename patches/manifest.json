@@ -26,8 +26,10 @@
       "windows_native_build": "partial",
       "windows_build_note": "Project Mu / EDK2 supports Windows Stuart builds with VS/LLVM + IASL, though Apple Silicon J715 packaging scripts currently target POSIX/WSL2.",
       "patches": [
-        "patches/mu/0001-j715-m4-uefi-acpi-complete.patch"
-      ]
+        "patches/mu/0001-j715-m4-uefi-acpi-complete.patch",
+        "patches/mu/0002-j715-m4-acpi-gpu-audio-pcie-wip.patch"
+      ],
+      "overlay": "patches/mu/overlay"
     },
     "glass": {
       "repository": "https://github.com/aurora-silicon/Glass.git",

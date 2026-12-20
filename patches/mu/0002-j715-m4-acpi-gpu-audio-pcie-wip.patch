@@ -1,0 +1,128 @@
+diff --git a/Platform/MacBookAir15M4Pkg/AcpiTables/DeviceAcpiTables.inf b/Platform/MacBookAir15M4Pkg/AcpiTables/DeviceAcpiTables.inf
+index 0c7be0b..c099e2b 100644
+--- a/Platform/MacBookAir15M4Pkg/AcpiTables/DeviceAcpiTables.inf
++++ b/Platform/MacBookAir15M4Pkg/AcpiTables/DeviceAcpiTables.inf
+@@ -18,6 +18,10 @@
+   KBL.asl
+   SMCG.asl
+   BAT.asl
++  DRT.asl
++  PCI_PRT.asl
++  GPU.asl
++  AUDIO.asl
+ 
+ [Packages]
+   ArmPkg/ArmPkg.dec
+diff --git a/Platform/MacBookAir15M4Pkg/AcpiTables/MTP.asl b/Platform/MacBookAir15M4Pkg/AcpiTables/MTP.asl
+index 9b6582c..9cdce5e 100644
+--- a/Platform/MacBookAir15M4Pkg/AcpiTables/MTP.asl
++++ b/Platform/MacBookAir15M4Pkg/AcpiTables/MTP.asl
+@@ -30,6 +30,9 @@ DefinitionBlock ("MTP.aml", "SSDT", 0x02, "Apple", "J715MTP", 0x00000001) {
+                     NonCacheable, ReadWrite, 0,
+                     0x01800000, 0x018FFFFF, 0, 0x100000)
+                 Interrupt (ResourceConsumer, Level, ActiveHigh, Exclusive) {991}
++                // J715 trackpad AFE reset (SMC GPIO 28 = gP1c, active-low) via \_SB.SMCG.
++                GpioIo (Exclusive, PullNone, 0, 0, IoRestrictionOutputOnly,
++                    "\\_SB.SMCG", 0, ResourceConsumer, ,) { 28 }
+             })
+         }
+     }
+diff --git a/Platform/MacBookAir15M4Pkg/MacBookAir15M4.dsc b/Platform/MacBookAir15M4Pkg/MacBookAir15M4.dsc
+index 7d5bcde..b84133f 100644
+--- a/Platform/MacBookAir15M4Pkg/MacBookAir15M4.dsc
++++ b/Platform/MacBookAir15M4Pkg/MacBookAir15M4.dsc
+@@ -115,6 +115,7 @@
+   #   ISP0 (NTAS0090)  FaceTime camera ISP.  AIC 569, likewise no CSRT entry.
+   DEFINE NTASI_ENABLE_MCA_PUBLICATION = 0
+   DEFINE NTASI_ENABLE_AOP_PUBLICATION = 0
++  DEFINE NTASI_ENABLE_J715_JACK_PROBE = 0
+   DEFINE NTASI_ENABLE_ISP_PUBLICATION = 0
+   # Battery: publish BAT0 (NTAS0053) from AcpiPlatformDxe, the devnode the
+   # AppleSmcBattery battc miniport binds to so Windows shows a real battery.
+@@ -161,7 +162,7 @@
+   # Asahi's tree. The board DSDT declares its root bridge only when
+   # there is one to describe.
+   #
+-  DEFINE NTASI_SOC_HAS_PCIE = 0
++  DEFINE NTASI_SOC_HAS_PCIE = 1
+ 
+   PLATFORM_GUID                  = d70b31ca-2cbc-433b-885f-b8bbda409959
+   PLATFORM_VERSION               = 1.0
+@@ -213,7 +214,7 @@
+   GCC:*_*_AARCH64_PP_FLAGS = -DJ715_DXE_SMOKE=1
+ !endif
+ !endif
+-  *_*_*_CC_FLAGS = -D DISABLE_NEW_DEPRECATED_INTERFACES -D HAS_MEMCPY_INTRINSICS -DNTASI_T6020_J715_HOMOGENEOUS_EFFICIENCY=$(NTASI_T6020_J715_HOMOGENEOUS_EFFICIENCY) -DNTASI_ENABLE_WIRELESS_DART_HANDOFF=$(NTASI_ENABLE_WIRELESS_DART_HANDOFF) -DNTASI_GPU_RESOURCE_PROFILE=$(NTASI_GPU_RESOURCE_PROFILE) -DNTASI_ENABLE_GPU_ACPI_PUBLICATION=$(NTASI_ENABLE_GPU_ACPI_PUBLICATION) -DNTASI_GPU_ACPI_HID=$(NTASI_GPU_ACPI_HID) -DNTASI_ENABLE_MCA_PUBLICATION=$(NTASI_ENABLE_MCA_PUBLICATION) -DNTASI_ENABLE_AOP_PUBLICATION=$(NTASI_ENABLE_AOP_PUBLICATION) -DNTASI_ENABLE_ISP_PUBLICATION=$(NTASI_ENABLE_ISP_PUBLICATION) -DNTASI_ENABLE_BATTERY_PUBLICATION=$(NTASI_ENABLE_BATTERY_PUBLICATION) -DNTASI_ENABLE_DISPLAY_ACPI_PUBLICATION=$(NTASI_ENABLE_DISPLAY_ACPI_PUBLICATION) -DNTASI_ENABLE_DISPLAY_INTERRUPTS=$(NTASI_ENABLE_DISPLAY_INTERRUPTS) -DNTASI_DEPLOY_EVIDENCE_ECHO=$(NTASI_DEPLOY_EVIDENCE_ECHO)
++  *_*_*_CC_FLAGS = -D DISABLE_NEW_DEPRECATED_INTERFACES -D HAS_MEMCPY_INTRINSICS -DNTASI_T6020_J715_HOMOGENEOUS_EFFICIENCY=$(NTASI_T6020_J715_HOMOGENEOUS_EFFICIENCY) -DNTASI_ENABLE_WIRELESS_DART_HANDOFF=$(NTASI_ENABLE_WIRELESS_DART_HANDOFF) -DNTASI_GPU_RESOURCE_PROFILE=$(NTASI_GPU_RESOURCE_PROFILE) -DNTASI_ENABLE_GPU_ACPI_PUBLICATION=$(NTASI_ENABLE_GPU_ACPI_PUBLICATION) -DNTASI_GPU_ACPI_HID=$(NTASI_GPU_ACPI_HID) -DNTASI_ENABLE_MCA_PUBLICATION=$(NTASI_ENABLE_MCA_PUBLICATION) -DNTASI_ENABLE_AOP_PUBLICATION=$(NTASI_ENABLE_AOP_PUBLICATION) -DNTASI_ENABLE_J715_JACK_PROBE=$(NTASI_ENABLE_J715_JACK_PROBE) -DNTASI_ENABLE_ISP_PUBLICATION=$(NTASI_ENABLE_ISP_PUBLICATION) -DNTASI_ENABLE_BATTERY_PUBLICATION=$(NTASI_ENABLE_BATTERY_PUBLICATION) -DNTASI_ENABLE_DISPLAY_ACPI_PUBLICATION=$(NTASI_ENABLE_DISPLAY_ACPI_PUBLICATION) -DNTASI_ENABLE_DISPLAY_INTERRUPTS=$(NTASI_ENABLE_DISPLAY_INTERRUPTS) -DNTASI_DEPLOY_EVIDENCE_ECHO=$(NTASI_DEPLOY_EVIDENCE_ECHO)
+   *_*_*_ASLPP_FLAGS = -DNTASI_SOC_HAS_PCIE=$(NTASI_SOC_HAS_PCIE) -DNTASI_ENABLE_XHC2=$(NTASI_ENABLE_XHC2) -DNTASI_ENABLE_DISPLAY_INTERRUPTS=$(NTASI_ENABLE_DISPLAY_INTERRUPTS)
+ 
+ 
+@@ -314,4 +315,16 @@
+   # 256 MiB, still well inside the smoke's 1 GiB guest window above the FD.
+   # After the include files above, so this value wins.
+   gAppleSiliconPkgTokenSpaceGuid.PcdSystemMemoryUefiRegionSize|0x10000000
++  # J715 (T8132) live /arm-io/apcie ECAM & BAR windows for PCI0 / MCFG.
++  gEfiMdePkgTokenSpaceGuid.PcdPciExpressBaseAddress|0x1cb0000000
++  gAppleSiliconPkgTokenSpaceGuid.PcdPciExpressBarSize|0x10000000
++  gAppleSiliconPkgTokenSpaceGuid.PcdPciExpressBarLimit|0x1cbfffffff
++  gArmTokenSpaceGuid.PcdPciMmio32Base|0x80000000
++  gArmTokenSpaceGuid.PcdPciMmio32Size|0x40000000
++  gAppleSiliconPkgTokenSpaceGuid.PcdPciMmio32Limit|0xBFFFFFFF
++  gEfiMdePkgTokenSpaceGuid.PcdPciMmio32Translation|0xB00000000
++  gArmTokenSpaceGuid.PcdPciMmio64Base|0xbc0000000
++  gArmTokenSpaceGuid.PcdPciMmio64Size|0x20000000
++  gAppleSiliconPkgTokenSpaceGuid.PcdPciMmio64Limit|0xBDFFFFFFF
++  gEfiMdePkgTokenSpaceGuid.PcdPciMmio64Translation|0x0
+ !endif
+diff --git a/Silicon/Apple/T8132FamilyPkg/AcpiTables/MADT_Static.aslc b/Silicon/Apple/T8132FamilyPkg/AcpiTables/MADT_Static.aslc
+index f02b2ee..982d109 100644
+--- a/Silicon/Apple/T8132FamilyPkg/AcpiTables/MADT_Static.aslc
++++ b/Silicon/Apple/T8132FamilyPkg/AcpiTables/MADT_Static.aslc
+@@ -38,6 +38,17 @@
+    0x20000 * FixedPcdGet32 (PcdCoreCount)    /* DiscoveryRangeLength */       \
+ }
+ 
++#define MADT_GIC_V2M_INIT()  {                                                 \
++   EFI_ACPI_6_3_GIC_MSI_FRAME,                   /* Type */                    \
++   sizeof (EFI_ACPI_6_3_GIC_MSI_FRAME_STRUCTURE), /* Length */                 \
++   EFI_ACPI_RESERVED_WORD,                       /* Reserved1 */               \
++   0,                                            /* GicMsiFrameId */           \
++   0x00000000FFFFF000ULL,                        /* PhysicalBaseAddress */     \
++   EFI_ACPI_6_3_SPI_COUNT_BASE_SELECT,           /* Flags */                   \
++   16,                                           /* SPICount */                \
++   136                                           /* SPIBase */                 \
++}
++
+ #pragma pack (1)
+ 
+ typedef struct {
+@@ -45,18 +56,7 @@ typedef struct {
+   EFI_ACPI_6_3_GIC_STRUCTURE                           GicInterfaces[T8132_CPU_COUNT];
+   EFI_ACPI_6_0_GIC_DISTRIBUTOR_STRUCTURE               GicDistributor;
+   EFI_ACPI_6_4_GICR_STRUCTURE                          GicRedistributor;
+-  //
+-  // No GIC ITS entry. The distributor and redistributor above are emulated by
+-  // m1n1's vGIC carrier; the ITS is not -- its MMIO hook is compiled out
+-  // whenever the native-AIC bridge is in use, which is every configuration this
+-  // platform ships. Advertising one is not a harmless overstatement: Windows
+-  // initialises every ITS the MADT lists and the first register read lands on
+-  // an address with no stage-2 mapping, which ends the boot.
+-  //
+-  // It is also the accurate description of the machine. Apple silicon has no
+-  // GIC, MSIs are translated nowhere, and every peripheral interrupt -- PCIe
+-  // included -- arrives through AIC and is bridged as a wired interrupt.
+-  //
++  EFI_ACPI_6_3_GIC_MSI_FRAME_STRUCTURE                 GicMsiFrame;
+ } MULTIPLE_APIC_DESCRIPTION_TABLE;
+ 
+ #pragma pack ()
+@@ -117,7 +117,8 @@ MULTIPLE_APIC_DESCRIPTION_TABLE  Madt = {
+         T8132_PMU_IRQ_UNKNOWN, 0, 0, 0, 25, 0 /* GicRBase */, 1, 0),
+   },
+   EFI_ACPI_6_0_GIC_DISTRIBUTOR_INIT (0, FixedPcdGet64 (PcdGicDistributorBase), 0, 3),
+-  MADT_GICR_INIT ()
++  MADT_GICR_INIT (),
++  MADT_GIC_V2M_INIT ()
+ };
+ 
+ //
