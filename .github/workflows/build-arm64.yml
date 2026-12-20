@@ -83,11 +83,14 @@ jobs:
         shell: pwsh
         run: |
           $ver = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { "ci-$($env:GITHUB_RUN_NUMBER)" }
-          $args = @('-BuildDir', "build\arm64-${{ matrix.toolchain }}", '-Version', $ver)
-          if ('${{ inputs.test_sign }}' -eq 'true') {
-            $args += '-TestSign'
+          $pkgParams = @{
+            BuildDir = "build\arm64-${{ matrix.toolchain }}"
+            Version  = $ver
           }
-          .\scripts\windows\Package-Drivers.ps1 @args
+          if ('${{ inputs.test_sign }}' -eq 'true') {
+            $pkgParams['TestSign'] = $true
+          }
+          .\scripts\windows\Package-Drivers.ps1 @pkgParams
 
       - name: Upload driver package artifacts
         uses: actions/upload-artifact@v4

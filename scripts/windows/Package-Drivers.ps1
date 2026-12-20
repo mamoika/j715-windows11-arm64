@@ -82,10 +82,10 @@ if ($TestSign -and -not $CertThumbprint -and -not $CertPfx) {
 function Invoke-SignFile([string]$Path) {
     if (-not $TestSign) { return }
     if ($CertPfx) {
-        $args = @('sign', '/v', '/fd', 'SHA256', '/f', $CertPfx)
-        if ($env:J715_CERT_PASSWORD) { $args += @('/p', $env:J715_CERT_PASSWORD) }
-        $args += $Path
-        & $signtool @args
+        $signArgs = @('sign', '/v', '/fd', 'SHA256', '/f', $CertPfx)
+        if ($env:J715_CERT_PASSWORD) { $signArgs += @('/p', $env:J715_CERT_PASSWORD) }
+        $signArgs += $Path
+        & $signtool @signArgs
     } else {
         & $signtool sign /v /fd SHA256 /s My /sha1 $CertThumbprint $Path
     }

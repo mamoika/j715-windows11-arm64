@@ -594,6 +594,9 @@ if(J715_BUILD_HOST_TESTS)
             drivers/AppleMcaAudio/AppleTas2764Core.c
         )
         target_include_directories(test_speaker_safety PRIVATE drivers/AppleMcaAudio)
+        if(UNIX AND NOT APPLE)
+            target_link_libraries(test_speaker_safety PRIVATE m)
+        endif()
         add_test(NAME SpeakerSafetyCore COMMAND test_speaker_safety)
     endif()
 
