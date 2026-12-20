@@ -110,9 +110,9 @@ foreach ($d in $driverDirs) {
     $pkgDir = Join-Path $OutDir $d.Name
     New-Item -ItemType Directory -Force -Path $pkgDir | Out-Null
 
-    $sysFiles = Get-ChildItem $d.FullName -Filter '*.sys'
-    $infFiles = Get-ChildItem $d.FullName -Filter '*.inf'
-    $pdbFiles = Get-ChildItem $d.FullName -Filter '*.pdb'
+    $sysFiles = @(Get-ChildItem $d.FullName -Filter '*.sys')
+    $infFiles = @(Get-ChildItem $d.FullName -Filter '*.inf')
+    $pdbFiles = @(Get-ChildItem $d.FullName -Filter '*.pdb')
 
     foreach ($f in ($sysFiles + $infFiles)) {
         Copy-Item $f.FullName $pkgDir -Force
