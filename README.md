@@ -4,6 +4,9 @@ An open-source, Windows-buildable driver suite, patchset, and CI/packaging frame
 
 This repository is engineered so that developers and AI coding agents can **build, test, and package every Windows ARM64 kernel driver directly on Windows 11 ARM64 or Windows x64** using CMake, Ninja, Clang (`clang-cl` + `lld-link`) or Visual Studio MSVC, and the official Windows 11 WDK — without requiring macOS or hardcoded local paths.
 
+> **New here? Want to install Windows 11 ARM64 on your MacBook Air 15" M4?**
+> Follow the step-by-step [**Beginner's Installation Guide (`INSTALL.md`)**](INSTALL.md) using the prebuilt open-source files from [**Releases (`v2.0.0-j715-drivers`)**](https://github.com/mamoika/j715-windows11-arm64/releases/tag/v2.0.0-j715-drivers).
+
 > **Hardware-Verified Baseline**: Full hardware-accelerated Windows 11 Pro ARM64 Desktop (`26300`) on physical `Mac16,13` (`J715` / `T8132`) — 10-core SMP (`~3.9 GHz`), `Apple M4 G16G` WDDM 2.4 (`Direct3D 12`, `Direct3D 11.1`, `Vulkan 1.4.370`), Direct DCP `2880×1864 @ 60 Hz` with backlight control, built-in keyboard + Force Touch trackpad, BCM4388 Wi-Fi, battery/SMC/backlight drivers, and in-kernel SpeakerGuard v2 audio bring-up.
 
 ---
