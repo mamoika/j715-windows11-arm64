@@ -1,0 +1,102 @@
+{
+  "speakerID": 3,
+  "chip": "SN012776",
+  "dcblocker": "01410000",
+  "speaker-protection": 1,
+  "routes": [
+    [
+      0,
+      "audio-speaker",
+      "0x38",
+      [
+        0,
+        15,
+        0,
+        2
+      ]
+    ],
+    [
+      1,
+      "audio-speaker-right-woofer-1",
+      "0x3b",
+      [
+        1,
+        15,
+        4,
+        6
+      ]
+    ],
+    [
+      2,
+      "audio-speaker-left-tweeter",
+      "0x39",
+      [
+        2,
+        15,
+        8,
+        10
+      ]
+    ],
+    [
+      3,
+      "audio-speaker-right-tweeter",
+      "0x3c",
+      [
+        3,
+        15,
+        12,
+        14
+      ]
+    ],
+    [
+      4,
+      "audio-speaker-left-woofer-2",
+      "0x3a",
+      [
+        4,
+        15,
+        16,
+        18
+      ]
+    ],
+    [
+      5,
+      "audio-speaker-right-woofer-2",
+      "0x3d",
+      [
+        5,
+        15,
+        20,
+        22
+      ]
+    ]
+  ],
+  "activeAtRead": false,
+  "tx serdes current": "id: 'ms00' edge: falling delay: 1 channels: 6(0x3f) slot: 32bits(MSBFirst) smpl: 24bits",
+  "rx serdes current": "id: 'ms00' edge: rising delay: 1 channels: 12(0xfff) slot: 16bits(MSBFirst) smpl: 0bits",
+  "syncgen current": "id: 'syn0' src: 'ckg0' edge: falling pulse: rising count: 250 rate: 48000",
+  "routing masks current": "mclk: 0 blck: 3 txs: 3 txl 0 rxs: 3 rxl: 0",
+  "selectedStaticFilters_name_type_Hz_order_mask": [
+    [
+      "Tone1",
+      "HP",
+      70.0,
+      8.0,
+      3
+    ],
+    [
+      "analytical",
+      "LP",
+      2000.0,
+      14.0,
+      3
+    ],
+    [
+      "analytical",
+      "HP",
+      2150.0,
+      8.0,
+      12
+    ]
+  ]
+}

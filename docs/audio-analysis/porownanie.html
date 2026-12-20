@@ -1,0 +1,42 @@
+<!doctype html><html lang="pl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>J715 • Podział pasma</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f4ef;color:#162727;font:16px/1.5 system-ui,sans-serif}
+main{max-width:1100px;margin:auto;padding:5vw 4vw}header{font-weight:650;font-size:13px;letter-spacing:1.6px;color:#37625c}h1{font-size:clamp(28px,4.2vw,52px);letter-spacing:-.04em;margin:.2em 0;line-height:1.15}p{max-width:84ch}section{background:white;border:1px solid #d5dad6;padding:2.2vw;border-radius:16px;margin:26px 0}label{display:inline-block;font-size:14px;font-weight:600;margin:0 12px 8px 0}select{font:inherit;padding:5px;border:1px solid #aeb8b7;border-radius:6px;color:inherit;background:white}
+svg{display:block;width:100%;margin-top:10px}text{font:14px system-ui;fill:#536465}table{font-variant-numeric:tabular-nums;width:100%;border-collapse:collapse;font-size:clamp(12px,1.8vw,16px)}td,th{padding:9px 5px;text-align:right;border-bottom:1px solid #dce5e2}td:first-child,th:first-child{text-align:left}th:nth-child(2){color:#065eaa}th:nth-child(3){color:#b43e00}small{display:block;color:#526462;margin-top:12px}a{color:#145958}strong{font-weight:680}
+</style><main><header>J715 &nbsp; / &nbsp; MACBOOK AIR 15″ M4 &nbsp; / &nbsp; 48 kHz</header>
+<h1>Który głośnik dostaje sygnał?</h1>
+<p>Przy 3 kHz profil macOS kieruje dźwięk głównie do tweetera. W dotychczasowym sterowniku Windows mocniejszy sygnał trafia do woofera. Wykres pokazuje poziomy cyfrowe lewego kanału względem sygnału wejściowego.</p>
+<section><label>Linia ciągła <select id="a"></select></label><label>Linia przerywana <select id="b"></select></label>
+<svg id="chart" viewBox="0 0 920 398" role="img" aria-label="Odpowiedzi częstotliwościowe torów nisko- i wysokotonowego"></svg>
+<label>Częstotliwość <select id="freq"></select></label>
+<table><thead><tr><th>Profil</th><th>Woofer</th><th>Tweeter</th><th>Różnica W − T</th></tr></thead><tbody id="results"></tbody></table>
+<small>Wejście mono L = R, szczyt −40 dBFS, poza wskazanym wariantem −18 dBFS. Wykres łączy punkty pomiarowe i ucina wartości poniżej −90 dB. Różnica W − T opisuje przewagę jednego toru w dB.</small></section>
+<p><strong>Granice porównania.</strong> W macOS sygnał pochodzi z grafu AID38/3 przed SpeakerProtect. W Windows punktem pomiaru jest bufor sześciokanałowy przed wzmacniaczami. Wariant testowy zawiera wyłącznie statyczne filtry i zapas 6 dB. Asahi J415 pokazuje same filtry FIR z innego modelu. Żadna krzywa nie przedstawia ciśnienia akustycznego.</p>
+<a href="comparison.csv">Dane CSV</a> &nbsp; · &nbsp; <a href="raport.md">Opis pomiaru</a></main>
+<script>
+const data=[[[100, 16.245, -199.533], [150, 15.395, -170.731], [200, 12.283, -151.674], [300, 6.987, -124.223], [500, 1.678, -89.287], [700, -0.732, -66.324], [1000, -0.873, -42.061], [1200, -2.484, -29.998], [1400, -2.068, -20.082], [1483, -1.744, -16.522], [1500, -1.679, -15.831], [1600, -1.351, -12.035], [1800, -1.308, -5.909], [1900, -2.14, -3.694], [1925, -2.549, -3.239], [1930, -2.644, -3.153], [1935, -2.743, -3.069], [1940, -2.847, -2.986], [1945, -2.955, -2.905], [1950, -3.068, -2.826], [1975, -3.709, -2.452], [2000, -4.475, -2.119], [2250, -15.804, -0.333], [2500, -26.443, 0.095], [2750, -36.277, 0.298], [3000, -45.779, 2.094], [3500, -63.511, 8.333], [4000, -79.538, 10.191], [4500, -94.13, 9.927], [5000, -107.592, 10.617], [6000, -132.38, 9.465], [8000, -174.14, 6.636], [10000, -210.071, 4.984], [12000, -240.0, 3.31], [16000, -240.0, 1.333]], [[100, 0.35, -108.74], [200, 0.41, -107.56], [500, -2.94, -75.63], [1000, -4.79, -51.29], [1483, -5.29, -37.6], [1800, -5.51, -30.9], [2000, -5.66, -27.28], [2150, -5.79, -24.83], [2500, -6.16, -19.8], [3000, -6.95, -14.0], [4000, -9.64, -6.12], [4500, -11.54, -3.58], [6000, -18.56, 0.62], [8000, -28.55, 2.62], [12000, -47.06, 3.65], [16000, -66.12, 3.87]], [[100, -6.03, -200.0], [200, -6.02, -200.0], [500, -6.02, -114.11], [1000, -6.02, -59.58], [1483, -6.02, -32.08], [1800, -6.24, -18.74], [2000, -9.03, -12.28], [2150, -15.45, -9.03], [2500, -33.56, -6.38], [3000, -56.2, -6.04], [4000, -92.45, -6.02], [4500, -107.02, -6.02], [6000, -136.98, -6.02], [8000, -200.0, -6.02], [12000, -200.0, -6.02], [16000, -149.27, -6.02]], [[100, 0.978, -146.471], [150, 3.818, -146.456], [200, 3.568, -146.451], [300, -0.203, -146.448], [500, -1.555, -148.143], [700, -4.129, -134.929], [1000, -4.338, -108.136], [1200, -3.945, -95.329], [1400, -10.089, -84.542], [1483, -11.65, -80.511], [1500, -11.025, -79.713], [1600, -8.452, -75.192], [1800, -7.27, -66.929], [1900, -8.517, -63.13], [1925, -8.624, -62.211], [1930, -8.636, -62.028], [1935, -8.645, -61.846], [1940, -8.652, -61.665], [1945, -8.657, -61.484], [1950, -8.659, -61.303], [1975, -8.642, -60.407], [2000, -8.586, -59.521], [2250, -7.608, -51.213], [2500, -7.639, -43.749], [2750, -10.775, -36.964], [3000, -10.689, -30.731], [3500, -7.616, -19.559], [4000, -11.464, -9.676], [4500, -16.396, -0.602], [5000, -23.636, 9.147], [6000, -37.256, 10.281], [8000, -60.243, 3.617], [10000, -79.98, 3.734], [12000, -98.371, 5.089], [16000, -135.838, 7.41]], [[100, 9.359, -206.417], [150, 9.324, -176.802], [200, 5.934, -158.022], [300, 3.683, -127.526], [500, -1.486, -92.451], [700, -3.647, -69.239], [1000, -4.407, -45.594], [1200, -5.216, -32.73], [1400, -5.409, -23.423], [1483, -5.129, -19.907], [1500, -5.072, -19.224], [1600, -4.79, -15.474], [1800, -4.814, -9.415], [1900, -5.669, -7.222], [1925, -6.082, -6.773], [1930, -6.178, -6.688], [1935, -6.278, -6.604], [1940, -6.383, -6.522], [1945, -6.492, -6.442], [1950, -6.606, -6.363], [1975, -7.251, -5.994], [2000, -8.02, -5.664], [2250, -19.371, -3.9], [2500, -30.011, -3.474], [2750, -39.832, -3.257], [3000, -49.317, -1.444], [3500, -66.988, 4.855], [4000, -82.917, 6.811], [4500, -97.392, 6.665], [5000, -110.747, 7.462], [6000, -135.337, 6.508], [8000, -177.098, 3.673], [10000, -213.162, 2.019], [12000, -240.0, 0.425], [16000, -240.0, -1.474]]], names=['macOS AID38/3','Windows dotychczasowy','Windows testowy','Asahi J415 · FIR','macOS AID38/3 · −18 dBFS'];
+const el=id=>document.getElementById(id);
+for(const id of ['a','b']) names.forEach((v,i)=>el(id).add(new Option(v,i)));
+el('b').value=1;
+for(const [f] of data[1])if(data.every(s=>s.some(r=>r[0]==f)))el('freq').add(new Option(f+' Hz',f));
+el('freq').value=3000;
+const x=f=>60+830*Math.log(f/100)/Math.log(160),y=d=>35+310*(20-Math.max(-90,d))/110;
+function draw(){
+ const f=+el('freq').value;let s='';
+ for(let d=-90;d<=20;d+=10)s+='<path d="M60 '+y(d)+'H890" stroke="'+(d?'#e1e9e9':'#8fa6a3')+'"/><text x="49" y="'+(5+y(d))+'" text-anchor="end">'+d+'</text>';
+ for(let n of [100,200,500,1000,2000,3000,4000,8000,16000])s+='<path d="M'+x(n)+' 35V345" stroke="#e1e9e9"/><text x="'+x(n)+'" y="370" text-anchor="middle">'+(n<1000?n:n/1000+'k')+'</text>';
+ s+='<text x="25" y="19">dB</text><text x="884" y="393">Hz</text><path d="M'+x(f)+' 35V345" stroke="#243938" stroke-width="1.5"/>';
+ let rows='';
+ for(const id of ['a','b']){
+  const i=+el(id).value, v=data[i].find(z=>z[0]==f);
+  for(const j of [1,2]){
+   const color=j==1?'#065eaa':'#be4602';
+   s+='<polyline fill="none" stroke="'+color+'" stroke-width="3" stroke-dasharray="'+(id=='a'?'none':'7 5')+'" points="'+data[i].map(r=>x(r[0])+','+y(r[j])).join(' ')+'"/><circle cx="'+x(f)+'" cy="'+y(v[j])+'" r="4.5" fill="'+color+'"/>';
+  }
+  rows+='<tr><td>'+names[i]+'</td>'+[v[1],v[2],v[1]-v[2]].map(n=>'<td>'+ (Math.abs(n)>100?(n<0?'&lt;−100':'&gt;100'):n.toFixed(1).replace('.',','))+' dB</td>').join('')+'</tr>';
+ }
+ el('chart').innerHTML=s; el('results').innerHTML=rows;
+}
+document.querySelectorAll('select').forEach(t=>t.onchange=draw);draw();
+</script></html>

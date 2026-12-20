@@ -53,3 +53,19 @@ Use the read-only PowerShell reader [`tools/diagnostics/Read-J715Spectrum.ps1`](
 ```
 
 It samples the 384-byte `J715SpeakerSpectrumV1` value from `HKLM:\SYSTEM\CurrentControlSet\Enum\ACPI\AURA8157\0\Device Parameters` without modifying the registry or starting playback, and writes per-slot (`LW1`–`RW2`) TX + V/I sense peaks to CSV.
+
+---
+
+## 4. Full Measured Audio Analysis Dataset (`docs/audio-analysis/`)
+
+Complete comparative measurements between macOS 27.3 (`AcousticID 38`, `speakerID = 3`, `builtin_speaker_out.dspg`), current Windows baseline (`4.5 kHz` LR4 crossover), diagnostic build, and `J715_SPLIT_PREVIEW` (`70 / 2000 / 2150 Hz` Butterworth) are archived under [`docs/audio-analysis/`](audio-analysis/):
+
+- **Key Finding**: At `3 kHz`, macOS drives the tweeter **+47.9 dB** above a single woofer, whereas the current Windows baseline drives the woofer **+7.1 dB** above the tweeter before the amplifiers.
+- **SN012776 Amplifier Map**: Slots `0..5` → I²C `0x38` (`LW1`), `0x3B` (`RW1`), `0x39` (`LT`), `0x3C` (`RT`), `0x3A` (`LW2`), `0x3D` (`RW2`).
+- **Files**:
+  - [`audio-analysis/raport-pl.md`](audio-analysis/raport-pl.md) — Full detailed analysis report (Polish)
+  - [`audio-analysis/comparison.csv`](audio-analysis/comparison.csv) — Frequency-by-frequency dB comparison (`100 Hz`–`16 kHz`)
+  - [`audio-analysis/porownanie.html`](audio-analysis/porownanie.html) — Interactive frequency-response comparison chart
+  - [`audio-analysis/baseline.csv`](audio-analysis/baseline.csv), [`audio-analysis/diagnostics.csv`](audio-analysis/diagnostics.csv), [`audio-analysis/candidate.csv`](audio-analysis/candidate.csv) — Per-variant sweep outputs
+  - [`audio-analysis/macos-active.json`](audio-analysis/macos-active.json), [`audio-analysis/macos-idle.json`](audio-analysis/macos-idle.json) — Live macOS MCA/TDM topology snapshots
+  - [`audio-analysis/j715-audio.patch`](audio-analysis/j715-audio.patch) — Analysis delta patch (opt-in `J715_SPLIT_PREVIEW` + `J715SpeakerSpectrumV1` telemetry)

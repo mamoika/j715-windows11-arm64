@@ -1,0 +1,586 @@
+--- a/drivers/AppleAopAudio/AppleAopT8152.h
++++ b/drivers/AppleAopAudio/AppleAopT8152.h
+@@ -141,6 +141,9 @@
+     ULONG     BitsPerSample;
+     BOOLEAN   IsFloat;
+     BOOLEAN   IsRender;
++#ifdef J715_T8132_AUDIO
++    struct j715_dsp_state Dsp;
++#endif
+     ULONG     SpkrSlots;        /* speaker DMA slots per frame (6 J804, 4 J813) */
+ 
+     /* Cursor & flow control (protected by DmaLock) */
+@@ -355,6 +358,14 @@
+     ULONG              ReleaseCount[2];
+     LONG               LastRunStatus[2];
+     UCHAR              AmpLive0[NTASI_T8152_AMP_COUNT];
++#ifdef J715_T8132_AUDIO
++    /* One 10 ms window per publication. DMA only writes unclaimed buffers. */
++    UCHAR              Route[6][8]; /* address, gain, CFG2, CFG3, CFG5, CFG6, DC0, DC1 */
++    ULONG              RouteVerified;
++    ULONGLONG          TxStamp, SenseStamp;
++    int32_t            TxWindow[J715_BIN_FRAMES * 6];
++    int16_t            SenseWindow[J715_BIN_FRAMES * 12];
++#endif
+ } NTASI_AOP_T8152_STATE, *PNTASI_AOP_T8152_STATE;
+ 
+ /* ---- AppleAopT8152Hw.c ------------------------------------------------- */
+--- a/drivers/AppleAopAudio/AppleAopT8152Acx.c
++++ b/drivers/AppleAopAudio/AppleAopT8152Acx.c
+@@ -227,6 +227,10 @@
+         src = Hook->PacketBuffer + Hook->ByteOffset;
+         if (silence) {
+             RtlZeroMemory(dst, (SIZE_T)chunkFrames * slots * sizeof(int32_t));
++#ifdef J715_T8132_AUDIO
++            if (Kind == NtasiT8152StreamSpkr)
++                RtlZeroMemory(&Hook->Dsp, sizeof(Hook->Dsp));
++#endif
+             Hook->UnderrunFrames += chunkFrames;
+         } else if (Kind == NtasiT8152StreamSpkr && Hook->SpkrSlots == NTASI_T8142_J815_SPKR_SLOTS &&
+                    Hook->Channels == NTASI_T8142_J815_SPKR_SLOTS) {
+@@ -237,7 +241,11 @@
+             else
+                 ntasi_t8142_convert_to_spkr_frames(src, dst, chunkFrames, Hook->BitsPerSample);
+         } else if (Kind == NtasiT8152StreamSpkr) {
++#ifdef J715_T8132_AUDIO
++            j715_convert(&Hook->Dsp, src, dst, chunkFrames, Hook->BitsPerSample);
++#else
+             ntasi_t8152_convert_to_spkr_frames(src, dst, chunkFrames, Hook->BitsPerSample);
++#endif
+         } else {
+             ntasi_t8152_convert_to_cout_frames(src, dst, chunkFrames, Hook->BitsPerSample);
+         }
+@@ -500,6 +508,9 @@
+     ctx->Hook.SetPacketCalls = 0u;
+     ctx->Hook.SetPacketLast = 0u;
+     ctx->Hook.SetPacketLastStatus = 0;
++#ifdef J715_T8132_AUDIO
++    RtlZeroMemory(&ctx->Hook.Dsp, sizeof(ctx->Hook.Dsp));
++#endif
+     ctx->Hook.Running = TRUE;
+     WdfSpinLockRelease(ctx->State->DmaLock);
+ 
+--- a/drivers/AppleAopAudio/AppleAopT8152Core.c
++++ b/drivers/AppleAopAudio/AppleAopT8152Core.c
+@@ -1459,46 +1459,66 @@
+ }
+ 
+ #ifdef J715_T8132_AUDIO
+-/*
+- * Pure fixed-point (Q30, 64-bit TDF-II) 4.5 kHz 4th-order Linkwitz-Riley
+- * crossover + linear acoustic EQ for the 6-speaker MacBook Air 15" M4 (J715)
+- * at 48 kHz, matched to the 15" MBA (J415/J715) acoustic response.
+- * Zero floating point (safe at DISPATCH_LEVEL), zero non-linear fuzz.
+- *   Woofer path (LW1/RW1/LW2/RW2): 75 Hz HPF -> 380 Hz -7.5 dB shelf -> 4.5 kHz LR4 LPF
+- *   Tweeter path (LT/RT):          4.5 kHz LR4 HPF -> 6.5 kHz +2.0 dB air shelf
+- */
+-typedef struct _j715_biquad_q30 {
+-    int32_t b0, b1, b2, a1, a2;
+-} j715_biquad_q30;
++/* Integer-only render. The optional profile reproduces only the measured
++ * crossover slopes, not Apple's gain automation, XTC or speaker protection.
++ * 48 kHz Butterworth sections, low Q first, Q30 coefficients. */
++typedef struct { int32_t b0, b1, b2, a1, a2; } j715_biquad_q30;
+ 
+-typedef struct _j715_bq_state {
+-    int64_t z1;
+-    int64_t z2;
+-} j715_bq_state;
+-
++#ifdef J715_SPLIT_PREVIEW
++static const j715_biquad_q30 rumble[] = {
++    { 1064155942, -2128311884, 1064155942, -2128267209, 1054614733 },
++    { 1065600866, -2131201732, 1065600866, -2131156997, 1057504642 },
++    { 1068281087, -2136562174, 1068281087, -2136517327, 1062865198 },
++    { 1071803348, -2143606696, 1071803348, -2143561702, 1069909868 },
++};
++static const j715_biquad_q30 low[] = {
++    { 14551029, 29102058, 14551029, -1649955220, 634417514 },
++    { 14701846, 29403692, 14701846, -1667056403, 652121961 },
++    { 15005092, 30010184, 15005092, -1701441764, 687720307 },
++    { 15463429, 30926858, 15463429, -1753413056, 741524947 },
++    { 16079311, 32158622, 16079311, -1823248532, 813823952 },
++    { 16852812, 33705624, 16852812, -1910956552, 904625976 },
++    { 17778245, 35556490, 17778245, -2015892304, 1013263460 },
++};
++static const j715_biquad_q30 high[] = {
++    { 827273296, -1654546592, 827273296, -1621346988, 614004371 },
++    { 855144184, -1710288368, 855144184, -1675970268, 670864644 },
++    { 911911706, -1823823412, 911911706, -1787227153, 786677846 },
++    { 998517427, -1997034854, 998517427, -1956962990, 963364893 },
++};
++#else
++/* Existing experimental 4.5 kHz split. */
+ static const j715_biquad_q30 g_j715_w_hpf75   = {  1066313716, -2132627432,  1066313716, -2132576044,  1058936996 };
+ static const j715_biquad_q30 g_j715_w_hs380   = {   461817973,  -871865029,   411710304, -2068658271,   996579695 };
+ static const j715_biquad_q30 g_j715_w_lpf4k5  = {    64959778,   129919556,    64959778, -1281954717,   468052004 };
+ static const j715_biquad_q30 g_j715_t_hpf4k5  = {   705937136, -1411874272,   705937136, -1281954717,   468052004 };
+ static const j715_biquad_q30 g_j715_t_hs6k5   = {  1261957462, -1081502894,   303936154,  -809255537,   219904435 };
+ 
+-static j715_bq_state g_j715_w_st[2][4];
+-static j715_bq_state g_j715_t_st[2][3];
++#endif
+ 
+-static int64_t j715_bq_step(const j715_biquad_q30 *c, j715_bq_state *s, int64_t x)
++static int64_t j715_cascade(const j715_biquad_q30 *c, struct j715_bq_state *s,
++                            size_t count, int64_t x)
+ {
+-    int64_t y = ((c->b0 * x) + s->z1) >> 30;
+-    s->z1 = (c->b1 * x) - (c->a1 * y) + s->z2;
+-    s->z2 = (c->b2 * x) - (c->a2 * y);
+-    return y;
++    size_t i;
++    for (i = 0; i < count; ++i) {
++        int64_t y = (c[i].b0 * x + s[i].z1 + (1LL << 29)) >> 30;
++        s[i].z1 = c[i].b1 * x - c[i].a1 * y + s[i].z2;
++        s[i].z2 = c[i].b2 * x - c[i].a2 * y;
++        x = y;
++    }
++    return x;
+ }
+ 
+-/* Clean +1.9 dB linear trim + transparent soft-knee limiter only above 85% full-scale. */
++/* Soft knee at 85% full scale. Keep five guard bits through the cascade. */
+ static int32_t j715_sat_s24(int64_t v)
+ {
+     const int64_t knee = 7130316LL;  /* 0.85 * 8388608 */
+     const int64_t limit = 8388607LL;
+-    int64_t boosted = (v * 5LL) >> 2; /* 1.25x (+1.9 dB) clean linear trim */
++#ifdef J715_SPLIT_PREVIEW
++    int64_t boosted = (v + 32) >> 6; /* -6.02 dB headroom, no EQ boost */
++#else
++    int64_t boosted = (v * 5LL + 64) >> 7; /* existing 1.25x trim */
++#endif
+     int64_t av = (boosted < 0) ? -boosted : boosted;
+     if (av > knee) {
+         int64_t over = av - knee;
+@@ -1509,8 +1529,81 @@
+     }
+     return (int32_t)boosted;
+ }
++
++void j715_convert(struct j715_dsp_state *state, const uint8_t *src, int32_t *dst,
++                  size_t frames, uint32_t bits)
++{
++    size_t f, ch;
++    if (!state || !src || !dst)
++        return;
++    for (f = 0; f < frames; ++f) {
++        for (ch = 0; ch < 2; ++ch) {
++            struct j715_bq_state *w = state->woofer[ch], *t = state->tweeter[ch];
++            int64_t x = 32LL * s32_to_s24_word(read_pcm_sample_s32(src, f * 2 + ch, bits));
++            int64_t lf, hf;
++#ifdef J715_SPLIT_PREVIEW
++            /* 70 Hz HP8 ahead of LP14 2000 Hz and HP8 2150 Hz. */
++            x = j715_cascade(rumble, w, 4, x);
++            lf = j715_cascade(low, w + 4, 7, x);
++            hf = j715_cascade(high, t, 4, x);
++#else
++            lf = j715_cascade(&g_j715_w_hpf75, w, 1, x);
++            lf = j715_cascade(&g_j715_w_hs380, w + 1, 1, lf);
++            lf = j715_cascade(&g_j715_w_lpf4k5, w + 2, 1, lf);
++            lf = j715_cascade(&g_j715_w_lpf4k5, w + 3, 1, lf);
++            hf = j715_cascade(&g_j715_t_hpf4k5, t, 1, x);
++            hf = j715_cascade(&g_j715_t_hpf4k5, t + 1, 1, hf);
++            hf = j715_cascade(&g_j715_t_hs6k5, t + 2, 1, hf);
+ #endif
++            dst[6*f + ch] = dst[6*f + 4 + ch] = j715_sat_s24(lf);
++            dst[6*f + 2 + ch] = j715_sat_s24(hf);
++        }
++    }
++}
+ 
++/* Four coherent DFT bins at 500, 2000, 4000, 8000 Hz. Report sine peak in
++ * S16 counts, not calibrated V/A or acoustic SPL. Run outside DmaLock. */
++void j715_measure_bins(const int32_t *tx, const int16_t *sense, uint32_t (*bins)[4])
++{
++    static const int16_t sine[96] = {
++        0, 1072, 2139, 3196, 4240, 5266, 6270, 7246, 8192, 9102, 9974, 10803,
++        11585, 12318, 12998, 13623, 14189, 14694, 15137, 15515, 15826, 16069, 16244, 16349,
++        16384, 16349, 16244, 16069, 15826, 15515, 15137, 14694, 14189, 13623, 12998, 12318,
++        11585, 10803, 9974, 9102, 8192, 7246, 6270, 5266, 4240, 3196, 2139, 1072,
++        0, -1072, -2139, -3196, -4240, -5266, -6270, -7246, -8192, -9102, -9974, -10803,
++        -11585, -12318, -12998, -13623, -14189, -14694, -15137, -15515, -15826, -16069, -16244, -16349,
++        -16384, -16349, -16244, -16069, -15826, -15515, -15137, -14694, -14189, -13623, -12998, -12318,
++        -11585, -10803, -9974, -9102, -8192, -7246, -6270, -5266, -4240, -3196, -2139, -1072,
++    };
++    static const unsigned step[] = {1, 4, 8, 16};
++    unsigned ch, bin, f;
++    if ((tx == NULL) == (sense == NULL) || !bins)
++        return;
++    for (ch = 0; ch < (tx ? 6u : 12u); ++ch) {
++        for (bin = 0; bin < 4; ++bin) {
++            int64_t re = 0, im = 0;
++            uint64_t power;
++            uint32_t peak = 0, bit;
++            for (f = 0; f < J715_BIN_FRAMES; ++f) {
++                unsigned k = (f * step[bin]) % 96u;
++                int32_t v = tx ? ntasi_t8152_s24_word_value(tx[6*f+ch]) >> 8 : sense[12*f+ch];
++                re += v * sine[(k+24u)%96u];
++                im += v * sine[k];
++            }
++            /* |sum| <= 480 * 2^29. Leave 4 fractional bits before squaring. */
++            re /= (J715_BIN_FRAMES * 512);
++            im /= (J715_BIN_FRAMES * 512);
++            power = (uint64_t)(re*re + im*im);
++            for (bit = 1u << 20; bit; bit >>= 1) {
++                uint32_t trial = peak | bit;
++                if ((uint64_t)trial * trial <= power)
++                    peak = trial;
++            }
++            bins[ch][bin] = (peak + 8u) >> 4;
++        }
++    }
++}
++#else
+ void ntasi_t8152_convert_to_spkr_frames(const uint8_t *src, int32_t *dst_6ch_s32,
+                                         size_t frames, uint32_t src_bits)
+ {
+@@ -1524,38 +1617,6 @@
+         int32_t right = s32_to_s24_word(read_pcm_sample_s32(src, f * 2u + 1u, src_bits));
+         size_t base = f * 6u;
+ 
+-#ifdef J715_T8132_AUDIO
+-        int64_t wl = j715_bq_step(&g_j715_w_hpf75,  &g_j715_w_st[0][0], (int64_t)left);
+-        wl = j715_bq_step(&g_j715_w_hs380,  &g_j715_w_st[0][1], wl);
+-        wl = j715_bq_step(&g_j715_w_lpf4k5, &g_j715_w_st[0][2], wl);
+-        wl = j715_bq_step(&g_j715_w_lpf4k5, &g_j715_w_st[0][3], wl);
+-
+-        int64_t wr = j715_bq_step(&g_j715_w_hpf75,  &g_j715_w_st[1][0], (int64_t)right);
+-        wr = j715_bq_step(&g_j715_w_hs380,  &g_j715_w_st[1][1], wr);
+-        wr = j715_bq_step(&g_j715_w_lpf4k5, &g_j715_w_st[1][2], wr);
+-        wr = j715_bq_step(&g_j715_w_lpf4k5, &g_j715_w_st[1][3], wr);
+-
+-        int64_t tl = j715_bq_step(&g_j715_t_hpf4k5, &g_j715_t_st[0][0], (int64_t)left);
+-        tl = j715_bq_step(&g_j715_t_hpf4k5, &g_j715_t_st[0][1], tl);
+-        tl = j715_bq_step(&g_j715_t_hs6k5,  &g_j715_t_st[0][2], tl);
+-
+-        int64_t tr = j715_bq_step(&g_j715_t_hpf4k5, &g_j715_t_st[1][0], (int64_t)right);
+-        tr = j715_bq_step(&g_j715_t_hpf4k5, &g_j715_t_st[1][1], tr);
+-        tr = j715_bq_step(&g_j715_t_hs6k5,  &g_j715_t_st[1][2], tr);
+-
+-        int32_t wls = j715_sat_s24(wl);
+-        int32_t wrs = j715_sat_s24(wr);
+-        int32_t tls = j715_sat_s24(tl);
+-        int32_t trs = j715_sat_s24(tr);
+-
+-        /* J715 TDM slot order (ntasi_t8142_j815_amps): LW1(0), RW1(1), LT(2), RT(3), LW2(4), RW2(5). */
+-        dst_6ch_s32[base + 0u] = wls;
+-        dst_6ch_s32[base + 1u] = wrs;
+-        dst_6ch_s32[base + 2u] = tls;
+-        dst_6ch_s32[base + 3u] = trs;
+-        dst_6ch_s32[base + 4u] = wls;
+-        dst_6ch_s32[base + 5u] = wrs;
+-#else
+         /* J804 TDM slot order: LW1(0), RW1(1), LW2(2), RW2(3), LT(4), RT(5). */
+         dst_6ch_s32[base + 0u] = left;
+         dst_6ch_s32[base + 1u] = right;
+@@ -1563,9 +1624,9 @@
+         dst_6ch_s32[base + 3u] = right;
+         dst_6ch_s32[base + 4u] = left;
+         dst_6ch_s32[base + 5u] = right;
+-#endif
+     }
+ }
++#endif
+ 
+ /* ======================================================================== */
+ /*  Render Packet Flow-Control Verdict                                      */
+--- a/drivers/AppleAopAudio/AppleAopT8152Core.h
++++ b/drivers/AppleAopAudio/AppleAopT8152Core.h
+@@ -547,11 +547,25 @@
+ 
+ /* The 24-bit sample a serializer sends for one DMA word (low 24 bits). */
+ int32_t ntasi_t8152_s24_word_value(int32_t word);
++
++#ifdef J715_T8132_AUDIO
++/* State belongs to one ACX stream. A discontinuity must start from silence. */
++struct j715_bq_state { int64_t z1, z2; };
++struct j715_dsp_state {
++    struct j715_bq_state woofer[2][11], tweeter[2][4];
++};
++void j715_convert(struct j715_dsp_state *state, const uint8_t *src, int32_t *dst,
++                  size_t frames, uint32_t bits);
+ 
++/* Exactly one source per call. 480 frames of six S24 or twelve S16 lanes. */
++#define J715_BIN_FRAMES 480u
++void j715_measure_bins(const int32_t *tx, const int16_t *sense, uint32_t (*bins)[4]);
++#else
+ /* Convert host stereo PCM (16/24/32-bit) to J804 6-ch S24_LE words (spkr DMA):
+  *   slot 0 LW1=L, slot 1 RW1=R, slot 2 LW2=L, slot 3 RW2=R, slot 4 LT=L, slot 5 RT=R. */
+ void ntasi_t8152_convert_to_spkr_frames(const uint8_t *src, int32_t *dst_6ch_s32,
+                                         size_t frames, uint32_t src_bits);
++#endif
+ 
+ /* ======================================================================== */
+ /*  Render Packet Flow-Control Verdict (32-bit wrap-safe)                   */
+--- a/drivers/AppleAopAudio/AppleAopT8152Hw.c
++++ b/drivers/AppleAopAudio/AppleAopT8152Hw.c
+@@ -2667,6 +2667,28 @@
+     State->SpeakerAudibleReg = T8152ReadSpeakerAudibleRegistry(State->Device);
+     State->SpeakerguardRequiredReg = T8152ReadSpeakerguardRequiredRegistry(State->Device);
+ #ifdef J715_T8132_AUDIO
++    State->RouteVerified = 0;
++    RtlZeroMemory(State->Route, sizeof(State->Route));
++    if (!State->HandoffValid || State->Handoff.ext_board_id != J715_AUDIO_BOARD_ID ||
++        State->Prof.AmpCount != 6 || State->Prof.SpkrSlots != 6 ||
++        State->Prof.SenseFrameBytes != 24)
++        return STATUS_DEVICE_CONFIGURATION_ERROR;
++#ifdef J715_SPLIT_PREVIEW
++    if (State->Handoff.speaker_id != 3u || State->Handoff.speaker_config_len != 24u)
++        return STATUS_DEVICE_CONFIGURATION_ERROR;
++#endif
++    /* ADT carries one four-byte row per amp. Check PCM and the byte pair,
++     * without assuming the polarity of Apple's two sense columns. */
++    if (State->Handoff.speaker_config_len == 24u) {
++        for (i = 0; i < 6u; ++i) {
++            const UCHAR *row = &State->Handoff.speaker_config[i * 4u];
++            const struct ntasi_tas2764_amp_desc *amp = &State->Prof.Amps[i];
++            if (row[0] != amp->tdm_slot ||
++                !((row[2] == amp->vmon_slot && row[3] == amp->imon_slot) ||
++                  (row[2] == amp->imon_slot && row[3] == amp->vmon_slot)))
++                return STATUS_DEVICE_CONFIGURATION_ERROR;
++        }
++    }
+     /* J715 uses in-kernel AppleSpeakerSafetyCore with hard dvc_floor >= 40 (-20 dB). */
+     State->EffectiveDvcFloor = ntasi_t8152_clamp_dvc(0u, State->Handoff.dvc_floor);
+ #else
+@@ -2776,6 +2798,35 @@
+ 
+         State->AmpDvcCurrent[i] = rbDvc;
+         State->AmpGainReadback[i] = rbChnl0;
++#ifdef J715_T8132_AUDIO
++        /* Verify page zero while still clamped. Do not unmute if an amp could
++         * receive another driver's band or feed back the wrong sense pair. */
++        {
++            static const UCHAR regs[] = {
++                NTASI_TAS2764_REG_TDM_CFG2, NTASI_TAS2764_REG_TDM_CFG3,
++                NTASI_TAS2764_REG_TDM_CFG5, NTASI_TAS2764_REG_TDM_CFG6,
++                NTASI_TAS2764_REG_DC_BLK0, NTASI_TAS2764_REG_DC_BLK1
++            };
++            static const UCHAR masks[] = {0x3f, 0xff, 0x7f, 0x7f, 0x07, 0xff};
++            UCHAR *route = State->Route[i];
++            route[0] = State->Prof.Amps[i].i2c_addr;
++            route[1] = rbChnl0;
++            for (k = 0; k < RTL_NUMBER_OF(regs); ++k) {
++                size_t n = count;
++                while (n && (script[n-1].page != 0 || script[n-1].reg != regs[k]))
++                    --n;
++                status = T8152AmpReadReg(State, route[0], regs[k], &route[k+2]);
++                if (!n || !NT_SUCCESS(status) ||
++                    ((route[k+2] ^ script[n-1].value) & masks[k])) {
++                    T8152_LOG(DPFLTR_ERROR_LEVEL, "amp %u register 0x%02x readback=0x%02x status=0x%08x",
++                              i, regs[k], route[k+2], status);
++                    T8152EmergencyDropSdz(State, "speaker routing readback failed");
++                    return STATUS_IO_DEVICE_ERROR;
++                }
++            }
++            State->RouteVerified |= 1u << i;
++        }
++#endif
+         State->AmpProbeMask |= (1u << i);
+     }
+ 
+@@ -3147,6 +3198,13 @@
+                                                (SIZE_T)slot * st->ChSense.PeriodBytes);
+             KeMemoryBarrier();
+ 
++#ifdef J715_T8132_AUDIO
++            if (st->SpeakerRenderRunning && st->AmpsOutputActive && !st->SenseStamp &&
++                st->ChSense.PeriodBytes >= sizeof(st->SenseWindow)) {
++                RtlCopyMemory(st->SenseWindow, ptr, sizeof(st->SenseWindow));
++                st->SenseStamp = now100ns;
++            }
++#endif
+             if (st->SenseStaging != NULL && st->Prof.SenseFeedsSupervisor) {
+                 ULONG copyFrames = NTASI_T8152_SENSE_PERIOD_FRAMES;
+                 if (st->SenseStagingFrames + copyFrames > NTASI_T8152_SENSE_BLOCK_FRAMES)
+@@ -3240,6 +3298,17 @@
+                 }
+                 RtlZeroMemory(ptr, st->ChSpkr.PeriodBytes);
+             }
++#ifdef J715_T8132_AUDIO
++            if (permitted && st->SpeakerRenderRunning && !st->TxStamp &&
++                st->ChSpkr.PeriodBytes == sizeof(st->TxWindow)) {
++                RtlCopyMemory(st->TxWindow, ptr, sizeof(st->TxWindow));
++                st->TxStamp = now100ns;
++            }
++            if (!permitted && st->StreamHooks[NtasiT8152StreamSpkr]) {
++                struct j715_dsp_state *dsp = &st->StreamHooks[NtasiT8152StreamSpkr]->Dsp;
++                RtlZeroMemory(dsp, sizeof(*dsp));
++            }
++#endif
+             KeMemoryBarrier();
+             T8152AdmacSubmitDesc(&st->ChSpkr, slot);
+             st->ChSpkr.NextCompleteIdx = (slot + 1u) % st->ChSpkr.Periods;
+@@ -3292,7 +3361,7 @@
+     WdfSpinLockRelease(st->DmaLock);
+ }
+ 
+-static VOID T8152PublishStatusRegistry(PNTASI_AOP_T8152_STATE State, BOOLEAN Flush);
++static VOID T8152PublishStatusRegistry(PNTASI_AOP_T8152_STATE State, BOOLEAN Flush, BOOLEAN Watchdog);
+ 
+ static VOID T8152EvtWatchdogTimer(WDFTIMER Timer)
+ {
+@@ -3409,6 +3478,10 @@
+                             T8152EmergencyDropSdz(st, "DVC I2C write failure");
+                             break;
+                         }
++#ifdef J715_T8132_AUDIO
++                        if (!NT_SUCCESS(T8152VerifyDvc(st, i, wantDvc)))
++                            break;
++#endif
+                         st->AmpDvcCurrent[i] = wantDvc;
+                     }
+                 }
+@@ -3428,7 +3501,7 @@
+ 
+     /* 4. Publish live runtime status + per-stream diagnostics every 500 ms (10 x 50 ms). */
+     if ((st->WatchdogTicks % 10u) == 0u) {
+-        T8152PublishStatusRegistry(st, FALSE);
++        T8152PublishStatusRegistry(st, FALSE, TRUE);
+     }
+ 
+     if (st->WatchdogActive && st->WatchdogTimer != NULL) {
+@@ -3854,6 +3927,9 @@
+         }
+ 
+         WdfSpinLockAcquire(State->DmaLock);
++#ifdef J715_T8132_AUDIO
++        State->TxStamp = State->SenseStamp = 0;
++#endif
+         State->SpeakerRenderRunning = TRUE;
+         WdfSpinLockRelease(State->DmaLock);
+ 
+@@ -3968,9 +4044,16 @@
+         /* Force digital silence on TX1 first while keeping TX1/RX1/TDM clocks alive! */
+         WdfSpinLockAcquire(State->DmaLock);
+         State->SpeakerRenderRunning = FALSE;
++#ifdef J715_T8132_AUDIO
++        State->TxStamp = State->SenseStamp = 0;
++#endif
+         ntasi_spksafe_supervisor_set_output_active(&State->Supervisor, false, T8152Now100ns());
+         WdfSpinLockRelease(State->DmaLock);
+ 
++#ifdef J715_T8132_AUDIO
++        RtlZeroMemory(State->TxWindow, sizeof(State->TxWindow));
++        RtlZeroMemory(State->SenseWindow, sizeof(State->SenseWindow));
++#endif
+         /* Safe ramp: ACTIVE -> MUTE (10 ms) -> pre_shutdown + SHUTDOWN(0x82) + post_shutdown (10 ms)
+          * BEFORE stopping ADMAC TX1/RX1 and AOP TDM clocks! */
+         T8152AmpsShutdown(State);
+@@ -4326,8 +4409,55 @@
+         Out->AmpLive0[i] = State->AmpLive0[i];
+ }
+ 
+-static VOID T8152PublishStatusRegistry(PNTASI_AOP_T8152_STATE State, BOOLEAN Flush)
++#ifdef J715_T8132_AUDIO
++/* Passive watchdog, CtrlLock held. A nonzero stamp freezes that buffer until
++ * it is consumed. Never export PCM, and do not republish a stale window. */
++typedef struct _J715_SPECTRUM {
++    ULONG Version, Size, Sequence, Profile;
++    ULONG SpeakerId, RouteVerified, Running, Active;
++    ULONGLONG TxStamp, SenseStamp;
++    UCHAR Route[6][8];
++    uint32_t Tx[6][4], Sense[12][4];
++} J715_SPECTRUM;
++C_ASSERT(sizeof(J715_SPECTRUM) == 384);
++
++static VOID J715PublishSpectrum(PNTASI_AOP_T8152_STATE st, WDFKEY key, ULONG seq)
+ {
++    DECLARE_CONST_UNICODE_STRING(name, L"J715SpeakerSpectrumV1");
++    J715_SPECTRUM r = {0};
++    r.Version = 1;
++    r.Size = sizeof(r);
++    r.Sequence = seq;
++#ifdef J715_SPLIT_PREVIEW
++    r.Profile = 1;
++#endif
++    r.SpeakerId = st->Handoff.speaker_id;
++    r.RouteVerified = st->RouteVerified;
++    RtlCopyMemory(r.Route, st->Route, sizeof(r.Route));
++    WdfSpinLockAcquire(st->DmaLock);
++    r.Running = st->SpeakerRenderRunning;
++    r.Active = st->AmpsOutputActive && st->AmpsSdzHigh && !st->Supervisor.tripped;
++    r.TxStamp = st->TxStamp;
++    r.SenseStamp = st->SenseStamp;
++    WdfSpinLockRelease(st->DmaLock);
++    if (r.TxStamp) {
++        j715_measure_bins(st->TxWindow, NULL, r.Tx);
++        RtlZeroMemory(st->TxWindow, sizeof(st->TxWindow));
++    }
++    if (r.SenseStamp) {
++        j715_measure_bins(NULL, st->SenseWindow, r.Sense);
++        RtlZeroMemory(st->SenseWindow, sizeof(st->SenseWindow));
++    }
++    WdfSpinLockAcquire(st->DmaLock);
++    if (r.TxStamp) st->TxStamp = 0;
++    if (r.SenseStamp) st->SenseStamp = 0;
++    WdfSpinLockRelease(st->DmaLock);
++    (VOID)WdfRegistryAssignValue(key, &name, REG_BINARY, sizeof(r), &r);
++}
++#endif
++
++static VOID T8152PublishStatusRegistry(PNTASI_AOP_T8152_STATE State, BOOLEAN Flush, BOOLEAN Watchdog)
++{
+     DECLARE_CONST_UNICODE_STRING(valueName, L"AppleAopT8152StatusV1");
+     DECLARE_CONST_UNICODE_STRING(liveName, L"AppleAopT8152LiveDiagV1");
+     NTASI_AOP_T8152_STATUS_REPORT report;
+@@ -4347,6 +4477,12 @@
+ 
+     (VOID)WdfRegistryAssignValue(key, &valueName, REG_BINARY, (ULONG)sizeof(report), &report);
+     (VOID)WdfRegistryAssignValue(key, &liveName, REG_BINARY, (ULONG)sizeof(live), &live);
++#ifdef J715_T8132_AUDIO
++    if (Watchdog && State->Handoff.ext_board_id == J715_AUDIO_BOARD_ID)
++        J715PublishSpectrum(State, key, live.PublishSeq);
++#else
++    UNREFERENCED_PARAMETER(Watchdog);
++#endif
+     if (Flush && WdfRegistryWdmGetHandle(key) != NULL)
+         (VOID)ZwFlushKey(WdfRegistryWdmGetHandle(key));
+     WdfRegistryClose(key);
+@@ -4789,7 +4925,7 @@
+     status = T8152StartFirmware(st, TRUE);
+     if (!NT_SUCCESS(status)) {
+         st->LastError = (LONG)status;
+-        T8152PublishStatusRegistry(st, TRUE);
++        T8152PublishStatusRegistry(st, TRUE, FALSE);
+         /* Stay loaded (return STATUS_SUCCESS) so KMDF does not retry PrepareHardware
+          * and overwrite Try #1's diagnostic telemetry, and IOCTL stays reachable. */
+         return STATUS_SUCCESS;
+@@ -4800,7 +4936,7 @@
+     status = AppleAopT8152AcxCreateCircuits(st);
+     if (!NT_SUCCESS(status)) {
+         st->LastError = (LONG)status;
+-        T8152PublishStatusRegistry(st, TRUE);
++        T8152PublishStatusRegistry(st, TRUE, FALSE);
+         return status;
+     }
+ 
+@@ -4815,7 +4951,7 @@
+     Adapter->HardwareReady = TRUE;
+     st->Stage = 8u;
+     st->LastError = (LONG)STATUS_SUCCESS;
+-    T8152PublishStatusRegistry(st, TRUE);
++    T8152PublishStatusRegistry(st, TRUE, FALSE);
+ 
+     {
+         ULONG id0 = 0u, id1 = 0u;
+@@ -4832,7 +4968,7 @@
+ 
+ fail:
+     st->LastError = (LONG)status;
+-    T8152PublishStatusRegistry(st, TRUE);
++    T8152PublishStatusRegistry(st, TRUE, FALSE);
+     if (st->SenseStaging != NULL) {
+         ExFreePoolWithTag(st->SenseStaging, NTASI_T8152_POOL_TAG);
+         st->SenseStaging = NULL;
+@@ -4912,7 +5048,7 @@
+ 
+     if (action != NTASI_AOP_RESUME_LIVE) {
+         AppleAopT8152AcxNotifyJackState(st, headphone, headsetMic);
+-        T8152PublishStatusRegistry(st, FALSE);
++        T8152PublishStatusRegistry(st, FALSE, FALSE);
+     }
+     if (!NT_SUCCESS(status)) {
+         /* The flags are clear, so streams, sensors and the interlock fail
